@@ -40,6 +40,10 @@ Open-source Rust + `egui`/`eframe` primer design and sequence analysis suite.
   - **Auto orientation (`FWD (+)` / `RC (−)`)** with exact fluorescence channel inversion, `base_order` complementation, and peak coordinate reversal; k-mer diagonal windowing for long references; **semi-global Gotoh affine-gap alignment**.
   - **Peak-anchored 4-color waveforms** linearly mapped between consecutive anchored peaks so every peak apex sits dead-center directly beneath its aligned Reference/Read base (handling SNPs, deletions `-`, and insertions `+N`).
   - **Heterozygous double-peak detection** (configurable secondary/primary peak ratio threshold), optional **reading-frame `+1/+2/+3` amino acid ribbon & mutation annotation** (e.g., `p.Pro42Arg (CCG→CGG)`), Phred quality bars, **Prev/Next Diff navigation**, **clickable mutation summary table** jumping straight to the exact peak, and **CSV / TXT diff report export**.
+- **Bidirectional Plain-Text Markdown Whiteboard (`🗒 白板 (.md)` / `🗒 Whiteboard (.md)` tab, `Ctrl+W`)**:
+  - **Zero-dependency standard `.md` bidirectional read/write**: every whiteboard card maps to a standard Markdown `##` section (heading, `<!-- primerman-card: ... -->` coordinate/metadata comment, structured annotation bullets, fenced `dna` code block, freeform Markdown notes, plus `<!-- primerman-links ... -->` or `[[Wikilink]]` edges), readable and editable directly in Obsidian, VS Code, or Notepad and restorable as a draggable canvas in `primerMAN` (with a built-in live raw `.md` editor window and example [`examples/sample_whiteboard.md`](examples/sample_whiteboard.md)).
+  - **Native `egui::Painter` interactive canvas**: free pan (middle-drag or background drag) and cursor-anchored scroll-wheel zoom, grid snapping, draggable and resizable **Sequence**, **Primer**, and **Text Note** cards, Bezier card-to-card edges with arrowheads and labels, auto-layout, and 1-click import from the active Sequence Manager document or current Primer Pair.
+  - **1-click fragment & primer quick actions** (directly powered by `primerMAN`'s pure-Rust engines): Reverse Complement (`RC`), Complement, Reverse, Uppercase Clean on either the whole card or any highlighted text fragment; live **Length**, **GC%**, **Breslauer (1986) $T_m$**, **SantaLucia (1998) $T_m$**, GC clamp, and degeneracy; 1-click structured annotations (Purpose, Annealing Temperature $T_a$ with Auto-$T_a$, Mutation Site notes); and 1-click transfer to **Primer Design**, **Zuker MFE 2D Folding Review**, **Sequence Manager**, or **Primer Database**.
 - **UI**: Bilingual `中文 / EN` toggle, Light / Dark theme toggle, Preferences & Rating Parameters dialogs, Degenerate Codes (IUPAC) & Amino Acid reference tables.
 
 ## Thermodynamic Formulas
@@ -71,11 +75,11 @@ Installer packaging scripts and a GitHub Actions release workflow are provided:
 - **Windows local self-extracting installer (`iexpress.exe`)**:
   ```powershell
   .\packaging\windows\build_local_installer.ps1
-  # Produces: dist\primerMAN-0.3.2-windows-x64-setup.exe
+  # Produces: dist\primerMAN-0.3.3-windows-x64-setup.exe
   ```
   Installs to `%LOCALAPPDATA%\Programs\primerMAN`, creates Start Menu and Desktop shortcuts, and registers an entry in Windows Installed Apps / Uninstall.
 - **Windows CI installer (Inno Setup)**: `packaging/windows/primerMAN.iss` (built automatically by `.github/workflows/release.yml` on `windows-latest`).
-- **macOS Universal `.dmg` installer**: `packaging/macos/Info.plist` and `packaging/macos/build_dmg.sh` (built automatically by `.github/workflows/release.yml` on `macos-latest`, producing `primerMAN-0.3.2-macos-universal.dmg`).
+- **macOS Universal `.dmg` installer**: `packaging/macos/Info.plist` and `packaging/macos/build_dmg.sh` (built automatically by `.github/workflows/release.yml` on `macos-latest`, producing `primerMAN-0.3.3-macos-universal.dmg`).
 
 User preferences and primer databases are stored in the OS app-data directory:
 - **Windows**: `%APPDATA%\primerMAN\`

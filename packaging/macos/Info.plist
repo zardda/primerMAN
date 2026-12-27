@@ -11,9 +11,9 @@
     <key>CFBundleExecutable</key>
     <string>primerMAN</string>
     <key>CFBundleVersion</key>
-    <string>0.3.2</string>
+    <string>0.3.3</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.2</string>
+    <string>0.3.3</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>

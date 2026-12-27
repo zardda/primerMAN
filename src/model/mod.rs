@@ -8,3 +8,4 @@ pub mod preferences;
 pub mod primer;
 pub mod search_params;
 pub mod sequence;
+pub mod whiteboard;

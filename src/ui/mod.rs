@@ -15,6 +15,7 @@ pub mod primer_main;
 pub mod primer_search;
 pub mod reports;
 pub mod trace_align_ui;
+pub mod whiteboard_ui;
 
 use eframe::egui;
 

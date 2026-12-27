@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 BIN_PATH="${1:-${REPO_ROOT}/target/release/primerMAN}"
-OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.3.2-macos-universal.dmg}"
+OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.3.3-macos-universal.dmg}"
 
 if [[ ! -f "${BIN_PATH}" ]]; then
     echo "Error: binary not found at ${BIN_PATH}" >&2

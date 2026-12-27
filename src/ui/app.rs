@@ -34,6 +34,7 @@ pub enum WorkspaceTab {
     Align,
     Multiplex,
     Database,
+    Whiteboard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +212,7 @@ pub struct PrimerManApp {
     pub ko_state: crate::ui::ko_ui::KoModuleState,
     pub browser_state: crate::ui::browser_ui::GenomeBrowserState,
     pub trace_align: crate::ui::trace_align_ui::TraceAlignState,
+    pub whiteboard: crate::ui::whiteboard_ui::WhiteboardState,
     pub db_selected_primer_idx: Option<usize>,
     pub db_new_set_name: String,
     pub db_add_name: String,
@@ -364,6 +366,7 @@ impl PrimerManApp {
             ko_state,
             browser_state: crate::ui::browser_ui::GenomeBrowserState::default(),
             trace_align: crate::ui::trace_align_ui::TraceAlignState::default(),
+            whiteboard: crate::ui::whiteboard_ui::WhiteboardState::default(),
             db_selected_primer_idx: None,
             db_new_set_name: String::new(),
             db_add_name: "Primer1".to_string(),
@@ -810,7 +813,16 @@ impl PrimerManApp {
             if i.key_pressed(egui::Key::O) {
                 self.open_file_dialog(SeqType::Dna);
             } else if i.key_pressed(egui::Key::S) {
-                self.save_active_dialog(false);
+                if self.active_tab == WorkspaceTab::Whiteboard {
+                    if let Some(res) = self.whiteboard.save_md_dialog(false) {
+                        match res {
+                            Ok(msg) => self.set_status(msg, false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                } else {
+                    self.save_active_dialog(false);
+                }
             } else if i.key_pressed(egui::Key::R) {
                 self.show_preferences = true;
             } else if i.key_pressed(egui::Key::B) {
@@ -825,6 +837,8 @@ impl PrimerManApp {
                 self.active_tab = WorkspaceTab::Enzyme;
             } else if i.key_pressed(egui::Key::M) {
                 self.active_tab = WorkspaceTab::Motif;
+            } else if i.key_pressed(egui::Key::W) {
+                self.active_tab = WorkspaceTab::Whiteboard;
             } else if i.key_pressed(egui::Key::Num3) {
                 self.base_grouping = 3;
             } else if i.key_pressed(egui::Key::Num0) {
@@ -857,6 +871,7 @@ impl eframe::App for PrimerManApp {
             WorkspaceTab::Align => crate::ui::align_ui::draw(self, ui),
             WorkspaceTab::Multiplex => crate::ui::multiplex::draw(self, ui),
             WorkspaceTab::Database => crate::ui::database_ui::draw(self, ui),
+            WorkspaceTab::Whiteboard => crate::ui::whiteboard_ui::draw(self, ctx, ui),
         });
 
         // Floating dialogs & secondary windows
@@ -908,6 +923,28 @@ impl PrimerManApp {
                     }
                     if ui.button(crate::ui::tr(zh, "Save As...", "另存为...")).clicked() {
                         self.save_active_dialog(true);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button(crate::ui::tr(zh, "Open Markdown Whiteboard (.md)...", "打开 Markdown 白板 (.md)...")).clicked() {
+                        if let Some(res) = self.whiteboard.open_md_dialog() {
+                            match res {
+                                Ok(msg) => {
+                                    self.active_tab = WorkspaceTab::Whiteboard;
+                                    self.set_status(msg, false);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button(crate::ui::tr(zh, "Save Markdown Whiteboard (.md)...", "保存 Markdown 白板 (.md)...")).clicked() {
+                        if let Some(res) = self.whiteboard.save_md_dialog(false) {
+                            match res {
+                                Ok(msg) => self.set_status(msg, false),
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
                         ui.close_menu();
                     }
                     ui.separator();
@@ -971,6 +1008,10 @@ impl PrimerManApp {
                     }
                     if ui.button(crate::ui::tr(zh, "Primer Database", "引物数据库")).clicked() {
                         self.active_tab = WorkspaceTab::Database;
+                        ui.close_menu();
+                    }
+                    if ui.button(crate::ui::tr(zh, "Markdown Whiteboard (Ctrl+W)", "Markdown 白板 (Ctrl+W)")).clicked() {
+                        self.active_tab = WorkspaceTab::Whiteboard;
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1150,6 +1191,7 @@ impl PrimerManApp {
                     (WorkspaceTab::Align, crate::ui::tr(zh, "⇄ Align", "⇄ 多序列比对")),
                     (WorkspaceTab::Multiplex, crate::ui::tr(zh, "⋈ Multiplex", "⋈ 多重/巢式")),
                     (WorkspaceTab::Database, crate::ui::tr(zh, "🗄 Database", "🗄 引物数据库")),
+                    (WorkspaceTab::Whiteboard, crate::ui::tr(zh, "🗒 Whiteboard (.md)", "🗒 白板 (.md)")),
                 ];
                 for (tab, label) in tabs {
                     let sel = self.active_tab == tab;
@@ -1184,7 +1226,20 @@ impl PrimerManApp {
         let zh = self.is_zh();
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if let Some(doc) = self.active_doc() {
+                if self.active_tab == WorkspaceTab::Whiteboard {
+                    let dirty_mark = if self.whiteboard.doc.dirty { "*" } else { "" };
+                    ui.label(format!(
+                        "{}{} ({} {} / {} {} / {:.0}%)",
+                        self.whiteboard.doc.title,
+                        dirty_mark,
+                        self.whiteboard.doc.cards.len(),
+                        crate::ui::tr(zh, "cards", "张卡片"),
+                        self.whiteboard.doc.edges.len(),
+                        crate::ui::tr(zh, "links", "条连线"),
+                        self.whiteboard.doc.zoom * 100.0
+                    ));
+                    ui.separator();
+                } else if let Some(doc) = self.active_doc() {
                     let kind = if doc.is_alignment() {
                         "Alignment"
                     } else if doc.active_seq_type() == SeqType::Dna {

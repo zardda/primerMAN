@@ -37,13 +37,13 @@ jobs:
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
           & $iscc packaging\windows\primerMAN.iss
-          Get-Item dist\primerMAN-0.3.2-windows-x64-setup.exe
+          Get-Item dist\primerMAN-0.3.3-windows-x64-setup.exe
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: dist/primerMAN-0.3.2-windows-x64-setup.exe
+          path: dist/primerMAN-0.3.3-windows-x64-setup.exe
           if-no-files-found: error
 
   build-macos:
@@ -73,13 +73,13 @@ jobs:
             target/x86_64-apple-darwin/release/primerMAN
           file target/primerMAN-universal
           chmod +x packaging/macos/build_dmg.sh
-          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.3.2-macos-universal.dmg
+          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.3.3-macos-universal.dmg
 
       - name: Upload macOS installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-installer
-          path: dist/primerMAN-0.3.2-macos-universal.dmg
+          path: dist/primerMAN-0.3.3-macos-universal.dmg
           if-no-files-found: error
 
   publish-release:
@@ -107,18 +107,18 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${TAG}" != v* ]]; then
-            TAG="v0.3.2"
+            TAG="v0.3.3"
           fi
           ls -lh dist/
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              dist/primerMAN-0.3.2-windows-x64-setup.exe \
-              dist/primerMAN-0.3.2-macos-universal.dmg \
+              dist/primerMAN-0.3.3-windows-x64-setup.exe \
+              dist/primerMAN-0.3.3-macos-universal.dmg \
               --clobber
           else
             gh release create "${TAG}" \
-              dist/primerMAN-0.3.2-windows-x64-setup.exe \
-              dist/primerMAN-0.3.2-macos-universal.dmg \
+              dist/primerMAN-0.3.3-windows-x64-setup.exe \
+              dist/primerMAN-0.3.3-macos-universal.dmg \
               --title "primerMAN ${TAG}" \
-              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG}. Compliance & Attribution Update: adds verbatim upstream MIT notice for HaidonKing/fg-knockout-primer-designer, corrects built-in Fusarium graminearum PH-1 metadata to NWAFU FgBase YL 1.0 (Lu et al., 2022, http://fgbase.wheatscab.com/, excluded from MIT License), bundles complete THIRD_PARTY_LICENSES.txt for all statically linked Rust crates and embedded default fonts (UFL-1.0, OFL-1.1, Hack/Bitstream Vera, Apache-2.0, BSD-3-Clause, Unicode-3.0, MIT), removes legacy binary .aln parser, and neutralizes module/UI naming."
+              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG}. Highlights: adds a pure-Rust, MIT-licensed Bidirectional Plain-Text Markdown Whiteboard (Ctrl+W) for Sequence/Primer/Note cards, live RC/Complement/Reverse & Tm/GC% fragment actions, structured primer annotations, card-to-card links, and direct bridges to Primer Design, Zuker MFE 2D Folding, Sequence Manager, and Primer Database."
           fi
