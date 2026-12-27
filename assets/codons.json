@@ -1,0 +1,1570 @@
+[
+  {
+    "name": "Standard (NCBI 1)",
+    "is_standard": true,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATH",
+        "codons": [
+          "ATA",
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATG",
+        "codons": [
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "MGN",
+        "codons": [
+          "AGA",
+          "AGG",
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGC",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGG",
+        "codons": [
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TRR",
+        "codons": [
+          "TAA",
+          "TAG",
+          "TGA"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Vertebrate Mitochondrial (NCBI 2)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATY",
+        "codons": [
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATR",
+        "codons": [
+          "ATA",
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "CGN",
+        "codons": [
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGC",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGR",
+        "codons": [
+          "TGA",
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "WRR",
+        "codons": [
+          "AGA",
+          "AGG",
+          "TAA",
+          "TAG"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Yeast Mitochondrial (NCBI 3)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATY",
+        "codons": [
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "TTR",
+        "codons": [
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATR",
+        "codons": [
+          "ATA",
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "MGN",
+        "codons": [
+          "AGA",
+          "AGG",
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGC",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "MYN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT",
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGR",
+        "codons": [
+          "TGA",
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TAR",
+        "codons": [
+          "TAA",
+          "TAG"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Mold, Protozoan & Mycoplasma (NCBI 4)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATH",
+        "codons": [
+          "ATA",
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATG",
+        "codons": [
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "MGN",
+        "codons": [
+          "AGA",
+          "AGG",
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGC",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGR",
+        "codons": [
+          "TGA",
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TAR",
+        "codons": [
+          "TAA",
+          "TAG"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Invertebrate Mitochondrial (NCBI 5)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATY",
+        "codons": [
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATR",
+        "codons": [
+          "ATA",
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "CGN",
+        "codons": [
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGA",
+          "AGC",
+          "AGG",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGR",
+        "codons": [
+          "TGA",
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TAR",
+        "codons": [
+          "TAA",
+          "TAG"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Ciliate & Dasycladacean Nuclear (NCBI 6)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATH",
+        "codons": [
+          "ATA",
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATG",
+        "codons": [
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "YAR",
+        "codons": [
+          "CAA",
+          "CAG",
+          "TAA",
+          "TAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "MGN",
+        "codons": [
+          "AGA",
+          "AGG",
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGC",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGG",
+        "codons": [
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TGA",
+        "codons": [
+          "TGA"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Echinoderm & Flatworm Mitochondrial (NCBI 9)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATH",
+        "codons": [
+          "ATA",
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAG",
+        "codons": [
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATG",
+        "codons": [
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAH",
+        "codons": [
+          "AAA",
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "CGN",
+        "codons": [
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGA",
+          "AGC",
+          "AGG",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGR",
+        "codons": [
+          "TGA",
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TAR",
+        "codons": [
+          "TAA",
+          "TAG"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Bacterial, Archaeal & Plant Plastid (NCBI 11)",
+    "is_standard": false,
+    "slots": [
+      {
+        "aa": "A",
+        "consensus": "GCN",
+        "codons": [
+          "GCA",
+          "GCC",
+          "GCG",
+          "GCT"
+        ]
+      },
+      {
+        "aa": "C",
+        "consensus": "TGY",
+        "codons": [
+          "TGC",
+          "TGT"
+        ]
+      },
+      {
+        "aa": "D",
+        "consensus": "GAY",
+        "codons": [
+          "GAC",
+          "GAT"
+        ]
+      },
+      {
+        "aa": "E",
+        "consensus": "GAR",
+        "codons": [
+          "GAA",
+          "GAG"
+        ]
+      },
+      {
+        "aa": "F",
+        "consensus": "TTY",
+        "codons": [
+          "TTC",
+          "TTT"
+        ]
+      },
+      {
+        "aa": "G",
+        "consensus": "GGN",
+        "codons": [
+          "GGA",
+          "GGC",
+          "GGG",
+          "GGT"
+        ]
+      },
+      {
+        "aa": "H",
+        "consensus": "CAY",
+        "codons": [
+          "CAC",
+          "CAT"
+        ]
+      },
+      {
+        "aa": "I",
+        "consensus": "ATH",
+        "codons": [
+          "ATA",
+          "ATC",
+          "ATT"
+        ]
+      },
+      {
+        "aa": "K",
+        "consensus": "AAR",
+        "codons": [
+          "AAA",
+          "AAG"
+        ]
+      },
+      {
+        "aa": "L",
+        "consensus": "YTN",
+        "codons": [
+          "CTA",
+          "CTC",
+          "CTG",
+          "CTT",
+          "TTA",
+          "TTG"
+        ]
+      },
+      {
+        "aa": "M",
+        "consensus": "ATG",
+        "codons": [
+          "ATG"
+        ]
+      },
+      {
+        "aa": "N",
+        "consensus": "AAY",
+        "codons": [
+          "AAC",
+          "AAT"
+        ]
+      },
+      {
+        "aa": "P",
+        "consensus": "CCN",
+        "codons": [
+          "CCA",
+          "CCC",
+          "CCG",
+          "CCT"
+        ]
+      },
+      {
+        "aa": "Q",
+        "consensus": "CAR",
+        "codons": [
+          "CAA",
+          "CAG"
+        ]
+      },
+      {
+        "aa": "R",
+        "consensus": "MGN",
+        "codons": [
+          "AGA",
+          "AGG",
+          "CGA",
+          "CGC",
+          "CGG",
+          "CGT"
+        ]
+      },
+      {
+        "aa": "S",
+        "consensus": "WSN",
+        "codons": [
+          "AGC",
+          "AGT",
+          "TCA",
+          "TCC",
+          "TCG",
+          "TCT"
+        ]
+      },
+      {
+        "aa": "T",
+        "consensus": "ACN",
+        "codons": [
+          "ACA",
+          "ACC",
+          "ACG",
+          "ACT"
+        ]
+      },
+      {
+        "aa": "V",
+        "consensus": "GTN",
+        "codons": [
+          "GTA",
+          "GTC",
+          "GTG",
+          "GTT"
+        ]
+      },
+      {
+        "aa": "W",
+        "consensus": "TGG",
+        "codons": [
+          "TGG"
+        ]
+      },
+      {
+        "aa": "Y",
+        "consensus": "TAY",
+        "codons": [
+          "TAC",
+          "TAT"
+        ]
+      },
+      {
+        "aa": "*",
+        "consensus": "TRR",
+        "codons": [
+          "TAA",
+          "TAG",
+          "TGA"
+        ]
+      }
+    ]
+  }
+]

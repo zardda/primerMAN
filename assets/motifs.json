@@ -1,0 +1,337 @@
+[
+  {
+    "name": "-10",
+    "pattern": "TATAAT",
+    "description": "Bacterial sigma-70 promoter -10 box (Pribnow box)."
+  },
+  {
+    "name": "-35",
+    "pattern": "TTGACA",
+    "description": "Bacterial sigma-70 promoter -35 consensus element."
+  },
+  {
+    "name": "Shine-Dalgarno",
+    "pattern": "AGGAGG",
+    "description": "Prokaryotic ribosome-binding site upstream of start codon."
+  },
+  {
+    "name": "TATA_Box",
+    "pattern": "TATAWAW",
+    "description": "Eukaryotic RNA polymerase II core promoter TATA box."
+  },
+  {
+    "name": "CAAT_Box",
+    "pattern": "GGCCAATCT",
+    "description": "Eukaryotic promoter CCAAT box element."
+  },
+  {
+    "name": "GC_Box_Sp1",
+    "pattern": "GGGCGG",
+    "description": "GC-rich Sp1 transcription factor binding box."
+  },
+  {
+    "name": "Initiator_Inr",
+    "pattern": "YYANWYY",
+    "description": "Eukaryotic transcription start site initiator element."
+  },
+  {
+    "name": "BREu",
+    "pattern": "SSRCGCC",
+    "description": "Upstream TFIIB recognition element (BREu)."
+  },
+  {
+    "name": "DPE",
+    "pattern": "RGWYV",
+    "description": "Downstream core promoter element (DPE)."
+  },
+  {
+    "name": "Kozak",
+    "pattern": "GCCRCCATGG",
+    "description": "Vertebrate translation initiation consensus around ATG."
+  },
+  {
+    "name": "PolyA_Signal",
+    "pattern": "AATAAA",
+    "description": "Canonical eukaryotic polyadenylation cleavage signal."
+  },
+  {
+    "name": "Alt_PolyA",
+    "pattern": "ATTAAA",
+    "description": "Common alternative polyadenylation signal."
+  },
+  {
+    "name": "Splice_Donor",
+    "pattern": "MAGGTRA",
+    "description": "Canonical 5' exon-intron splice donor consensus."
+  },
+  {
+    "name": "Splice_Acceptor",
+    "pattern": "YYYYYYYYYYNCAG",
+    "description": "3' intron-exon polypyrimidine tract and splice acceptor."
+  },
+  {
+    "name": "Branch_Point",
+    "pattern": "YNYTRAY",
+    "description": "Mammalian intronic lariat branch point consensus."
+  },
+  {
+    "name": "ARE_AU_Rich",
+    "pattern": "ATTTA",
+    "description": "AU-rich mRNA stability/degradation pentamer motif."
+  },
+  {
+    "name": "E_Box",
+    "pattern": "CANNTG",
+    "description": "Basic helix-loop-helix (bHLH) transcription factor E-box."
+  },
+  {
+    "name": "Myc_Max",
+    "pattern": "CACGTG",
+    "description": "Canonical MYC/MAX heterodimer high-affinity E-box."
+  },
+  {
+    "name": "CRE",
+    "pattern": "TGACGTCA",
+    "description": "cAMP response element bound by CREB/ATF family."
+  },
+  {
+    "name": "AP1",
+    "pattern": "TGASTCA",
+    "description": "AP-1 (FOS/JUN) binding consensus site."
+  },
+  {
+    "name": "NFkB",
+    "pattern": "GGGRNNYYCC",
+    "description": "NF-kB Rel-family immune response element."
+  },
+  {
+    "name": "Oct1",
+    "pattern": "ATGCAAAT",
+    "description": "POU-domain octamer motif (OCT1/OCT4)."
+  },
+  {
+    "name": "CArG_SRF",
+    "pattern": "CCWWWWWWGG",
+    "description": "Serum response factor (SRF) CArG box."
+  },
+  {
+    "name": "GRE",
+    "pattern": "AGAACANNNTGTTCT",
+    "description": "Glucocorticoid response element inverted repeat."
+  },
+  {
+    "name": "ERE",
+    "pattern": "AGGTCANNNTGACCT",
+    "description": "Estrogen response element palindrome."
+  },
+  {
+    "name": "GATA",
+    "pattern": "WGATAR",
+    "description": "GATA zinc-finger transcription factor core site."
+  },
+  {
+    "name": "HRE_HIF1",
+    "pattern": "RCGTG",
+    "description": "Hypoxia-inducible factor (HIF-1) core response element."
+  },
+  {
+    "name": "HSE",
+    "pattern": "NGAANNTTCN",
+    "description": "Heat shock factor (HSF) binding element."
+  },
+  {
+    "name": "GAS_STAT",
+    "pattern": "TTCNNNGAA",
+    "description": "Interferon-gamma activated sequence (STAT binding)."
+  },
+  {
+    "name": "ISRE",
+    "pattern": "AGTTTCNNTTTCN",
+    "description": "Interferon-stimulated response element (IRF/ISGF3)."
+  },
+  {
+    "name": "p53_HalfSite",
+    "pattern": "RRRCWWGYYY",
+    "description": "p53 tumor suppressor DNA-binding half-site."
+  },
+  {
+    "name": "FOXO",
+    "pattern": "RTAAAYA",
+    "description": "Forkhead box O (FOXO) consensus binding motif."
+  },
+  {
+    "name": "SMAD_SBE",
+    "pattern": "GTCTAGAC",
+    "description": "SMAD3/4 binding element (SBE) palindrome."
+  },
+  {
+    "name": "TCF_LEF",
+    "pattern": "SCTTTGWW",
+    "description": "Wnt-pathway TCF/LEF high-mobility-group motif."
+  },
+  {
+    "name": "NFAT",
+    "pattern": "WGGAAA",
+    "description": "Nuclear factor of activated T-cells core site."
+  },
+  {
+    "name": "CEBP",
+    "pattern": "TTGCGCAA",
+    "description": "C/EBP leucine-zipper transcription factor motif."
+  },
+  {
+    "name": "YY1",
+    "pattern": "CCATNTT",
+    "description": "Yin Yang 1 (YY1) core recognition sequence."
+  },
+  {
+    "name": "REST_NRSE",
+    "pattern": "TTCAGCACCATGGACAGCGCC",
+    "description": "Neuron-restrictive silencer element (REST/NRSF)."
+  },
+  {
+    "name": "CTCF_Core",
+    "pattern": "CCACTAGGGGGCGC",
+    "description": "CCCTC-binding factor (CTCF) core insulator motif."
+  },
+  {
+    "name": "ETS",
+    "pattern": "GGAA",
+    "description": "ETS family winged-helix core recognition motif."
+  },
+  {
+    "name": "RUNX",
+    "pattern": "TGYGGT",
+    "description": "RUNX (AML1/CBFA) core binding motif."
+  },
+  {
+    "name": "MEF2",
+    "pattern": "CTAWWWWTAG",
+    "description": "Myocyte enhancer factor 2 (MEF2) binding site."
+  },
+  {
+    "name": "KLF",
+    "pattern": "CACCC",
+    "description": "Kruppel-like factor (KLF/EKLF) CACCC box."
+  },
+  {
+    "name": "SOX",
+    "pattern": "WWCAAWG",
+    "description": "SOX HMG-domain consensus recognition site."
+  },
+  {
+    "name": "HOX_Core",
+    "pattern": "TAAT",
+    "description": "Homeodomain (HOX) core TAAT binding tetramer."
+  },
+  {
+    "name": "HNF1",
+    "pattern": "GTTAATNATTAAC",
+    "description": "Hepatocyte nuclear factor 1 (HNF1) binding site."
+  },
+  {
+    "name": "HNF4",
+    "pattern": "AGGTCAAAGGTCA",
+    "description": "Hepatocyte nuclear factor 4 (HNF4) DR1 motif."
+  },
+  {
+    "name": "PPAR_PPRE",
+    "pattern": "AGGTCANAGGTCA",
+    "description": "Peroxisome proliferator-activated receptor DR1 element."
+  },
+  {
+    "name": "XRE_AhR",
+    "pattern": "TNGCGTG",
+    "description": "Xenobiotic response element bound by AhR/ARNT."
+  },
+  {
+    "name": "ARE_Nrf2",
+    "pattern": "RTGAYNNNGCR",
+    "description": "Antioxidant response element bound by NRF2/sMAF."
+  },
+  {
+    "name": "MRE_Metal",
+    "pattern": "TGCRCNC",
+    "description": "Metal-responsive element bound by MTF-1."
+  },
+  {
+    "name": "LoxP",
+    "pattern": "ATAACTTCGTATAGCATACATTATACGAAGTTAT",
+    "description": "Cre recombinase 34 bp recognition site."
+  },
+  {
+    "name": "FRT",
+    "pattern": "GAAGTTCCTATTCTCTAGAAAGTATAGGAACTTC",
+    "description": "Flp recombinase 34 bp target site."
+  },
+  {
+    "name": "Telomere_Repeat",
+    "pattern": "TTAGGG",
+    "description": "Vertebrate telomeric tandem hexamer repeat."
+  },
+  {
+    "name": "Chi_Site",
+    "pattern": "GCTGGTGG",
+    "description": "E. coli RecBCD recombination hotspot (Chi) sequence."
+  },
+  {
+    "name": "dam_Site",
+    "pattern": "GATC",
+    "description": "E. coli DNA adenine methyltransferase target site."
+  },
+  {
+    "name": "dcm_Site",
+    "pattern": "CCWGG",
+    "description": "E. coli DNA cytosine methyltransferase target site."
+  },
+  {
+    "name": "CpG",
+    "pattern": "CG",
+    "description": "CpG dinucleotide methylation hotspot."
+  },
+  {
+    "name": "SpCas9_PAM",
+    "pattern": "NGG",
+    "description": "Streptococcus pyogenes Cas9 protospacer adjacent motif."
+  },
+  {
+    "name": "SaCas9_PAM",
+    "pattern": "NNGRRT",
+    "description": "Staphylococcus aureus Cas9 protospacer adjacent motif."
+  },
+  {
+    "name": "Cas12a_PAM",
+    "pattern": "TTTV",
+    "description": "Cas12a (Cpf1) protospacer adjacent motif."
+  },
+  {
+    "name": "His6_Tag",
+    "pattern": "CACCACCACCACCACCAC",
+    "description": "Hexahistidine affinity tag coding motif."
+  },
+  {
+    "name": "FLAG_Tag",
+    "pattern": "GATTACAAGGATGACGACGATAAG",
+    "description": "DYKDDDDK FLAG epitope tag coding sequence."
+  },
+  {
+    "name": "Start_Codon",
+    "pattern": "ATG",
+    "description": "Standard translation initiation codon (Met)."
+  },
+  {
+    "name": "Stop_Amber",
+    "pattern": "TAG",
+    "description": "Amber translation termination codon."
+  },
+  {
+    "name": "Stop_Ochre",
+    "pattern": "TAA",
+    "description": "Ochre translation termination codon."
+  },
+  {
+    "name": "Stop_Opal",
+    "pattern": "TGA",
+    "description": "Opal translation termination codon."
+  }
+]

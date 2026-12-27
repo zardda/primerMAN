@@ -1,0 +1,14 @@
+/target/
+/dist/
+*.pdb
+primerman_prefs.json
+primer_premier_prefs.json
+primer_database.json
+.DS_Store
+Thumbs.db
+packaging/windows/staging/
+packaging/windows/*.SED
+packaging/macos/staging/
+data/custom/
+data/genomes.json
+config.json

@@ -1,0 +1,1072 @@
+[
+  {
+    "name": "AatII",
+    "site_raw": "GACGT^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Acc65I",
+    "site_raw": "G^GTACC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AccI",
+    "site_raw": "GT^MKAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AclI",
+    "site_raw": "AA^CGTT",
+    "heat_inactivated": false
+  },
+  {
+    "name": "AfeI",
+    "site_raw": "AGC^GCT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AflII",
+    "site_raw": "C^TTAAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AflIII",
+    "site_raw": "A^CRYGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AgeI",
+    "site_raw": "A^CCGGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AleI",
+    "site_raw": "CACNN^NNGTG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AluI",
+    "site_raw": "AG^CT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "ApaI",
+    "site_raw": "GGGCC^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "ApaLI",
+    "site_raw": "G^TGCAC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "ApoI",
+    "site_raw": "R^AATTY",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AscI",
+    "site_raw": "GG^CGCGCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AseI",
+    "site_raw": "AT^TAAT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AsiSI",
+    "site_raw": "GCGAT^CGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AvaI",
+    "site_raw": "C^YCGRG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AvaII",
+    "site_raw": "G^GWCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "AvrII",
+    "site_raw": "C^CTAGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BaeGI",
+    "site_raw": "GKGCM^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BamHI",
+    "site_raw": "G^GATCC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BanI",
+    "site_raw": "G^GYRCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BanII",
+    "site_raw": "GRGCY^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BbsI",
+    "site_raw": "GAAGAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BbvCI",
+    "site_raw": "CC^TCAGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BclI",
+    "site_raw": "T^GATCA",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BfaI",
+    "site_raw": "C^TAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BfuAI",
+    "site_raw": "ACCTGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BglI",
+    "site_raw": "GCCNNNN^NGGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BglII",
+    "site_raw": "A^GATCT",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BlpI",
+    "site_raw": "GC^TNAGC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BmgBI",
+    "site_raw": "CAC^GTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BmrI",
+    "site_raw": "ACTGGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BmtI",
+    "site_raw": "GCTAG^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BpmI",
+    "site_raw": "CTGGAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Bpu10I",
+    "site_raw": "CC^TNAGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsaAI",
+    "site_raw": "YAC^GTR",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BsaBI",
+    "site_raw": "GATNN^NNATC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsaHI",
+    "site_raw": "GR^CGYC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsaI",
+    "site_raw": "GGTCTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsaJI",
+    "site_raw": "C^CNNGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsaWI",
+    "site_raw": "W^CCGGW",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsaXI",
+    "site_raw": "ACNNNNNCTCC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BseRI",
+    "site_raw": "GAGGAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BseYI",
+    "site_raw": "C^CCAGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsgI",
+    "site_raw": "GTGCAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsiEI",
+    "site_raw": "CGRY^CG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BsiHKAI",
+    "site_raw": "GWGCW^C",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BsiWI",
+    "site_raw": "C^GTACG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BslI",
+    "site_raw": "CCNNNNN^NNGG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BsmAI",
+    "site_raw": "GTCTC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BsmBI",
+    "site_raw": "CGTCTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsmFI",
+    "site_raw": "GGGAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsmI",
+    "site_raw": "GAATGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsoBI",
+    "site_raw": "C^YCGRG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Bsp1286I",
+    "site_raw": "GDGCH^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BspDI",
+    "site_raw": "AT^CGAT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BspEI",
+    "site_raw": "T^CCGGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BspHI",
+    "site_raw": "T^CATGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BspMI",
+    "site_raw": "ACCTGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BspQI",
+    "site_raw": "GCTCTTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsrBI",
+    "site_raw": "CCG^CTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsrDI",
+    "site_raw": "GCAATG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsrFI",
+    "site_raw": "R^CCGGY",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BsrGI",
+    "site_raw": "T^GTACA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BsrI",
+    "site_raw": "ACTGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BssHII",
+    "site_raw": "G^CGCGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BssSI",
+    "site_raw": "C^ACGAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BstAPI",
+    "site_raw": "GCANNNN^NTGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BstBI",
+    "site_raw": "TT^CGAA",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BstEII",
+    "site_raw": "G^GTNACC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BstNI",
+    "site_raw": "CC^WGG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BstUI",
+    "site_raw": "CG^CG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BstXI",
+    "site_raw": "CCANNNNN^NTGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BstYI",
+    "site_raw": "R^GATCY",
+    "heat_inactivated": false
+  },
+  {
+    "name": "BstZ17I",
+    "site_raw": "GTA^TAC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "Bsu36I",
+    "site_raw": "CC^TNAGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BtgI",
+    "site_raw": "C^CRYGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BtgZI",
+    "site_raw": "GCGATG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BtsCI",
+    "site_raw": "GGATG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "BtsI",
+    "site_raw": "GCAGTG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "Cac8I",
+    "site_raw": "GCN^NGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "ClaI",
+    "site_raw": "AT^CGAT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "CviAII",
+    "site_raw": "C^ATG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "CviKI-1",
+    "site_raw": "RG^CY",
+    "heat_inactivated": false
+  },
+  {
+    "name": "CviQI",
+    "site_raw": "G^TAC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "DdeI",
+    "site_raw": "C^TNAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "DpnI",
+    "site_raw": "GA^TC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "DpnII",
+    "site_raw": "^GATC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "DraI",
+    "site_raw": "TTT^AAA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "DraIII",
+    "site_raw": "CACNNN^GTG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "DrdI",
+    "site_raw": "GACNNNN^NNGTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EaeI",
+    "site_raw": "Y^GGCCR",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EagI",
+    "site_raw": "C^GGCCG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EarI",
+    "site_raw": "CTCTTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EciI",
+    "site_raw": "GGCGGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Eco53kI",
+    "site_raw": "GAG^CTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EcoNI",
+    "site_raw": "CCTNN^NNNAGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EcoO109I",
+    "site_raw": "RG^GNCCY",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EcoRI",
+    "site_raw": "G^AATTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "EcoRV",
+    "site_raw": "GAT^ATC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Fnu4HI",
+    "site_raw": "GC^NGC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "FokI",
+    "site_raw": "GGATG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "FseI",
+    "site_raw": "GGCCGG^CC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "FspI",
+    "site_raw": "TGC^GCA",
+    "heat_inactivated": false
+  },
+  {
+    "name": "HaeII",
+    "site_raw": "RGCGC^Y",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HaeIII",
+    "site_raw": "GG^CC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HgaI",
+    "site_raw": "GACGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HhaI",
+    "site_raw": "GCG^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HincII",
+    "site_raw": "GTY^RAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HindIII",
+    "site_raw": "A^AGCTT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HinfI",
+    "site_raw": "G^ANTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HinP1I",
+    "site_raw": "G^CGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HpaI",
+    "site_raw": "GTT^AAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HpaII",
+    "site_raw": "C^CGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HphI",
+    "site_raw": "GGTGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Hpy166II",
+    "site_raw": "GTN^NAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Hpy188I",
+    "site_raw": "TCN^GA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Hpy188III",
+    "site_raw": "TC^NNGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Hpy99I",
+    "site_raw": "CGWCG^",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HpyAV",
+    "site_raw": "CCTTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HpyCH4III",
+    "site_raw": "ACN^GT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HpyCH4IV",
+    "site_raw": "A^CGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "HpyCH4V",
+    "site_raw": "TG^CA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "KasI",
+    "site_raw": "G^GCGCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "KflI",
+    "site_raw": "GG^GWCCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "KpnI",
+    "site_raw": "GGTAC^C",
+    "heat_inactivated": false
+  },
+  {
+    "name": "MboI",
+    "site_raw": "^GATC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MboII",
+    "site_raw": "GAAGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MfeI",
+    "site_raw": "C^AATTG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "MluCI",
+    "site_raw": "^AATT",
+    "heat_inactivated": false
+  },
+  {
+    "name": "MluI",
+    "site_raw": "A^CGCGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MlyI",
+    "site_raw": "GAGTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MmeI",
+    "site_raw": "TCCRAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MnlI",
+    "site_raw": "CCTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MscI",
+    "site_raw": "TGG^CCA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MseI",
+    "site_raw": "T^TAA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MslI",
+    "site_raw": "CAYNN^NNRTG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MspA1I",
+    "site_raw": "CMG^CKG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "MspI",
+    "site_raw": "C^CGG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "MwoI",
+    "site_raw": "GCNNNNN^NNGC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "NaeI",
+    "site_raw": "GCC^GGC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "NarI",
+    "site_raw": "GG^CGCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NciI",
+    "site_raw": "CC^SGG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "NcoI",
+    "site_raw": "C^CATGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NdeI",
+    "site_raw": "CA^TATG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NgoMIV",
+    "site_raw": "G^CCGGC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "NheI",
+    "site_raw": "G^CTAGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NlaIII",
+    "site_raw": "CATG^",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NlaIV",
+    "site_raw": "GGN^NCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NotI",
+    "site_raw": "GC^GGCCGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NruI",
+    "site_raw": "TCG^CGA",
+    "heat_inactivated": false
+  },
+  {
+    "name": "NsiI",
+    "site_raw": "ATGCA^T",
+    "heat_inactivated": true
+  },
+  {
+    "name": "NspI",
+    "site_raw": "RCATG^Y",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PacI",
+    "site_raw": "TTAAT^TAA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PaeR7I",
+    "site_raw": "C^TCGAG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "PciI",
+    "site_raw": "A^CATGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PflFI",
+    "site_raw": "GACN^NNGTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PflMI",
+    "site_raw": "CCANNNN^NTGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PleI",
+    "site_raw": "GAGTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PluTI",
+    "site_raw": "GGCGC^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PmeI",
+    "site_raw": "GTTT^AAAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PmlI",
+    "site_raw": "CAC^GTG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PpuMI",
+    "site_raw": "RG^GWCCY",
+    "heat_inactivated": false
+  },
+  {
+    "name": "PshAI",
+    "site_raw": "GACNN^NNGTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PsiI",
+    "site_raw": "TTA^TAA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PspGI",
+    "site_raw": "^CCWGG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "PspOMI",
+    "site_raw": "G^GGCCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PspXI",
+    "site_raw": "VC^TCGAGB",
+    "heat_inactivated": false
+  },
+  {
+    "name": "PstI",
+    "site_raw": "CTGCA^G",
+    "heat_inactivated": true
+  },
+  {
+    "name": "PvuI",
+    "site_raw": "CGAT^CG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "PvuII",
+    "site_raw": "CAG^CTG",
+    "heat_inactivated": false
+  },
+  {
+    "name": "RsaI",
+    "site_raw": "GT^AC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "RsrII",
+    "site_raw": "CG^GWCCG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SacI",
+    "site_raw": "GAGCT^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SacII",
+    "site_raw": "CCGC^GG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SalI",
+    "site_raw": "G^TCGAC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SanDI",
+    "site_raw": "GG^GWCCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SapI",
+    "site_raw": "GCTCTTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Sau3AI",
+    "site_raw": "^GATC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "Sau96I",
+    "site_raw": "G^GNCC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SbfI",
+    "site_raw": "CCTGCA^GG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "ScaI",
+    "site_raw": "AGT^ACT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "ScrFI",
+    "site_raw": "CC^NGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SexAI",
+    "site_raw": "A^CCWGGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SfaNI",
+    "site_raw": "GCATC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SfcI",
+    "site_raw": "C^TRYAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SfiI",
+    "site_raw": "GGCCNNNN^NGGCC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "SfoI",
+    "site_raw": "GGC^GCC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "SgrAI",
+    "site_raw": "CR^CCGGYG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SmaI",
+    "site_raw": "CCC^GGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SmlI",
+    "site_raw": "C^TYRAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SnaBI",
+    "site_raw": "TAC^GTA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SpeI",
+    "site_raw": "A^CTAGT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SphI",
+    "site_raw": "GCATG^C",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SrfI",
+    "site_raw": "GCCC^GGGC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SspI",
+    "site_raw": "AAT^ATT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "StuI",
+    "site_raw": "AGG^CCT",
+    "heat_inactivated": false
+  },
+  {
+    "name": "StyD4I",
+    "site_raw": "^CCNGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "StyI",
+    "site_raw": "C^CWWGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "SwaI",
+    "site_raw": "ATTT^AAAT",
+    "heat_inactivated": true
+  },
+  {
+    "name": "TaqI",
+    "site_raw": "T^CGA",
+    "heat_inactivated": false
+  },
+  {
+    "name": "TfiI",
+    "site_raw": "G^AWTC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "TseI",
+    "site_raw": "G^CWGC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "Tsp45I",
+    "site_raw": "^GTSAC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "TspMI",
+    "site_raw": "C^CCGGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "TspRI",
+    "site_raw": "NNCASTGNN^",
+    "heat_inactivated": false
+  },
+  {
+    "name": "Tth111I",
+    "site_raw": "GACN^NNGTC",
+    "heat_inactivated": false
+  },
+  {
+    "name": "XbaI",
+    "site_raw": "T^CTAGA",
+    "heat_inactivated": true
+  },
+  {
+    "name": "XcmI",
+    "site_raw": "CCANNNNN^NNNNTGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "XhoI",
+    "site_raw": "C^TCGAG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "XmaI",
+    "site_raw": "C^CCGGG",
+    "heat_inactivated": true
+  },
+  {
+    "name": "XmnI",
+    "site_raw": "GAANN^NNTTC",
+    "heat_inactivated": true
+  },
+  {
+    "name": "ZraI",
+    "site_raw": "GAC^GTC",
+    "heat_inactivated": true
+  }
+]
