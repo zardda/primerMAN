@@ -2344,7 +2344,7 @@ pub fn handle_plasmid_inspect(args: &Value) -> Result<Value, CliError> {
             let pos: Vec<i32> = h.sites.iter().map(|s| s.cut_pos_seq_no).collect();
             json!({
                 "enzyme": h.enzyme.name,
-                "site": h.enzyme.site_display,
+                "site": h.enzyme.site_raw,
                 "cut_count": h.sites.len(),
                 "positions_1based": pos,
             })
