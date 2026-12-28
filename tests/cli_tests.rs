@@ -312,8 +312,9 @@ fn cli_whiteboard_full_crud_audit_and_db_sync() {
         &json!({"file": wb_str, "db_file": db_str, "set": "AI_Run_1"}),
     );
     assert!(imp2.ok);
-    assert_eq!(imp2.data.unwrap()["imported_count"], 0);
-    assert_eq!(imp2.data.unwrap()["skipped_duplicates"], 2);
+    let imp2_d = imp2.data.unwrap();
+    assert_eq!(imp2_d["imported_count"], 0);
+    assert_eq!(imp2_d["skipped_duplicates"], 2);
 
     // List & remove from DB
     let lst = dispatch_tool("db_list", &json!({"db_file": db_str, "set": "AI_Run_1"}));
