@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'v*'
+      - 'release/**'
+      - 'feat/**'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-windows:
+    name: Test & Build (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run test suite
+        run: cargo test
+
+      - name: Build release binaries
+        run: cargo build --release --bin primerMAN --bin primerman-cli
+
+      - name: Smoke test primerman-cli
+        shell: pwsh
+        run: |
+          .\target\release\primerman-cli.exe --help | Out-Null
+          .\target\release\primerman-cli.exe --version
+          .\target\release\primerman-cli.exe schema --format mcp | Out-Null
+
+  test-macos:
+    name: Test & Build (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run test suite
+        run: cargo test
+
+      - name: Build release binaries
+        run: cargo build --release --bin primerMAN --bin primerman-cli
+
+      - name: Smoke test primerman-cli
+        run: |
+          ./target/release/primerman-cli --help >/dev/null
+          ./target/release/primerman-cli --version
+          ./target/release/primerman-cli schema --format mcp >/dev/null

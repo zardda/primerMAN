@@ -1,6 +1,7 @@
 pub mod align_ui;
 pub mod app;
 pub mod browser_ui;
+pub mod cloning_ui;
 pub mod database_ui;
 pub mod dialogs;
 pub mod oligo_ui;
@@ -10,11 +11,13 @@ pub mod graphs;
 pub mod ko_ui;
 pub mod motif_ui;
 pub mod multiplex;
+pub mod plasmid_ui;
 pub mod primer_edit;
 pub mod primer_main;
 pub mod primer_search;
 pub mod reports;
 pub mod trace_align_ui;
+pub mod whiteboard_ui;
 
 use eframe::egui;
 

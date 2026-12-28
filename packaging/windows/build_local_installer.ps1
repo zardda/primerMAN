@@ -3,9 +3,10 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = $PSScriptRoot
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..\..')).Path
 $releaseExe = Join-Path $repoRoot 'target\release\primerMAN.exe'
+$cliExe = Join-Path $repoRoot 'target\release\primerman-cli.exe'
 $distDir = Join-Path $repoRoot 'dist'
 $stagingDir = Join-Path $scriptDir 'staging'
-$outputExe = Join-Path $distDir 'primerMAN-0.3.2-windows-x64-setup.exe'
+$outputExe = Join-Path $distDir 'primerMAN-0.4.0-windows-x64-setup.exe'
 $sedPath = Join-Path $scriptDir 'primerMAN.SED'
 $iexpress = Join-Path $env:WINDIR 'System32\iexpress.exe'
 
@@ -15,6 +16,9 @@ if (-not (Test-Path $iexpress)) {
 if (-not (Test-Path $releaseExe)) {
     throw "Release binary not found at $releaseExe. Run 'cargo build --release' first."
 }
+if (-not (Test-Path $cliExe)) {
+    throw "CLI binary not found at $cliExe. Run 'cargo build --release' first."
+}
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 if (Test-Path $stagingDir) {
@@ -23,6 +27,7 @@ if (Test-Path $stagingDir) {
 New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
 
 Copy-Item -Force $releaseExe (Join-Path $stagingDir 'primerMAN.exe')
+Copy-Item -Force $cliExe (Join-Path $stagingDir 'primerman-cli.exe')
 Copy-Item -Force (Join-Path $repoRoot 'LICENSE') (Join-Path $stagingDir 'LICENSE')
 Copy-Item -Force (Join-Path $repoRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $stagingDir 'THIRD_PARTY_NOTICES.md')
 Copy-Item -Force (Join-Path $repoRoot 'THIRD_PARTY_LICENSES.txt') (Join-Path $stagingDir 'THIRD_PARTY_LICENSES.txt')
@@ -58,26 +63,27 @@ AdminQuietInstCmd=%AdminQuietInstCmd%
 UserQuietInstCmd=%UserQuietInstCmd%
 SourceFiles=SourceFiles
 [Strings]
-InstallPrompt=Install primerMAN v0.3.2 to your computer?
+InstallPrompt=Install primerMAN v0.4.0 to your computer?
 DisplayLicense=
 FinishMessage=
 TargetName=$outputExe
-FriendlyName=primerMAN v0.3.2 Setup
+FriendlyName=primerMAN v0.4.0 Setup
 AppLaunched=cmd /c install.cmd
 PostInstallCmd=<None>
 AdminQuietInstCmd=cmd /c install.cmd -Silent
 UserQuietInstCmd=cmd /c install.cmd -Silent
 FILE0="primerMAN.exe"
-FILE1="LICENSE"
-FILE2="THIRD_PARTY_NOTICES.md"
-FILE3="THIRD_PARTY_LICENSES.txt"
-FILE4="README.md"
-FILE5="config.json.example"
-FILE6="genome.fa.gz"
-FILE7="ann.gff3.gz"
-FILE8="data_README.md"
-FILE9="install.ps1"
-FILE10="install.cmd"
+FILE1="primerman-cli.exe"
+FILE2="LICENSE"
+FILE3="THIRD_PARTY_NOTICES.md"
+FILE4="THIRD_PARTY_LICENSES.txt"
+FILE5="README.md"
+FILE6="config.json.example"
+FILE7="genome.fa.gz"
+FILE8="ann.gff3.gz"
+FILE9="data_README.md"
+FILE10="install.ps1"
+FILE11="install.cmd"
 [SourceFiles]
 SourceFiles0=$stagingDir\
 [SourceFiles0]
@@ -92,6 +98,7 @@ SourceFiles0=$stagingDir\
 %FILE8%=
 %FILE9%=
 %FILE10%=
+%FILE11%=
 "@
 
 # IExpress requires ASCII/ANSI encoding with Windows CRLF line endings

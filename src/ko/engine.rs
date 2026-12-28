@@ -230,6 +230,10 @@ pub struct DesignResult {
     pub unknown_ignore: Vec<String>,
     pub warnings: Vec<String>,
     pub rows: Vec<PrimerRow>,
+    #[serde(default)]
+    pub candidates: IndexMap<String, Vec<Primer>>,
+    #[serde(default)]
+    pub insert_len: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1295,6 +1299,53 @@ pub fn design_gene(
         + amp(&primers["3F"], &primers["8R"]);
     let delta_len = ko_len - wt_len;
 
+    // ===== Build per-slot top candidate pools (for interactive dropdown switching) =====
+    let build_slot_cands = |winner: &Primer,
+                            raw_pool: &[Primer],
+                            tail_opt: Option<&str>|
+     -> Vec<Primer> {
+        let mut out: Vec<Primer> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        seen.insert(winner.seq.clone());
+        out.push(winner.clone());
+        for c in raw_pool {
+            if out.len() >= 10 {
+                break;
+            }
+            if !seen.insert(c.seq.clone()) {
+                continue;
+            }
+            let mut cp = c.clone();
+            cp.chrom = chrom.clone();
+            let g1 = gpos(cp.p0, a, b, strand);
+            let g2 = gpos(cp.p0 + cp.len as i64 - 1, a, b, strand);
+            cp.g_start = g1.min(g2);
+            cp.g_end = g1.max(g2);
+            if let Some(t) = tail_opt {
+                cp.seq_full = Some(format!("{}{}", t, cp.seq));
+                cp.tail = Some(t.to_string());
+            }
+            out.push(cp);
+        }
+        out
+    };
+
+    let mut candidates: IndexMap<String, Vec<Primer>> = IndexMap::new();
+    candidates.insert("1F".to_string(), build_slot_cands(&primers["1F"], &p1f, None));
+    candidates.insert(
+        "2R".to_string(),
+        build_slot_cands(&primers["2R"], &p2r, Some(&tail_2r)),
+    );
+    candidates.insert(
+        "3F".to_string(),
+        build_slot_cands(&primers["3F"], &p3f, Some(&tail_3f)),
+    );
+    candidates.insert("4R".to_string(), build_slot_cands(&primers["4R"], &p4r, None));
+    candidates.insert("5F".to_string(), build_slot_cands(&primers["5F"], &p5f, None));
+    candidates.insert("6R".to_string(), build_slot_cands(&primers["6R"], &p6r, None));
+    candidates.insert("7F".to_string(), build_slot_cands(&primers["7F"], &p7, None));
+    candidates.insert("8R".to_string(), build_slot_cands(&primers["8R"], &p8, None));
+
     let neighbors = ds.neighbors(&chrom, g.start, g.end, gid, 5000, ignore_tx, Some(g));
     let poly_info = ds.polycistron_info(g, &neighbors);
 
@@ -1333,10 +1384,138 @@ pub fn design_gene(
         unknown_ignore: Vec::new(),
         warnings: Vec::new(),
         rows: Vec::new(),
+        candidates,
+        insert_len: cfg.insert_len,
     };
     result.warnings = warnings_of(&result, cfg);
     result.rows = build_rows(&result);
     Ok(result)
+}
+
+impl DesignResult {
+    /// Replace one primer slot (`"1F"`..`"8R"`) from candidate dropdown or Primer DB and
+    /// recalculate amplicon sizes, heterodimers, cross-dimers, tail stats, warnings, and export rows.
+    pub fn select_primer_slot(
+        &mut self,
+        slot: &str,
+        mut chosen: Primer,
+        thermo: &ThermoCalc,
+        cfg: &Config,
+    ) {
+        if slot == "2R" && chosen.tail.is_none() && !self.tails.0.is_empty() {
+            let t = self.tails.0.clone();
+            if !chosen.seq.starts_with(&t) {
+                chosen.seq_full = Some(format!("{}{}", t, chosen.seq));
+                chosen.tail = Some(t);
+            }
+        } else if slot == "3F" && chosen.tail.is_none() && !self.tails.1.is_empty() {
+            let t = self.tails.1.clone();
+            if !chosen.seq.starts_with(&t) {
+                chosen.seq_full = Some(format!("{}{}", t, chosen.seq));
+                chosen.tail = Some(t);
+            }
+        }
+
+        self.primers.insert(slot.to_string(), chosen);
+
+        let calc_amp = |a: &Primer, b: &Primer| -> i64 {
+            if a.g_start > 0 && b.g_start > 0 {
+                let lo = a.g_start.min(b.g_start);
+                let hi = a.g_end.max(b.g_end);
+                (hi - lo + 1).max(0)
+            } else if a.p5 != 0 || b.p5 != 0 {
+                amp(a, b).max(0)
+            } else {
+                0
+            }
+        };
+
+        if let (Some(f1), Some(r2)) = (self.primers.get("1F"), self.primers.get("2R")) {
+            let l = calc_amp(f1, r2);
+            if l > 0 {
+                self.p1_len = l;
+            }
+            self.het12 = thermo.dhetero(&f1.seq, &r2.seq);
+        }
+        if let (Some(f3), Some(r4)) = (self.primers.get("3F"), self.primers.get("4R")) {
+            let l = calc_amp(f3, r4);
+            if l > 0 {
+                self.p2_len = l;
+            }
+            self.het34 = thermo.dhetero(&f3.seq, &r4.seq);
+        }
+        if let (Some(f5), Some(r6)) = (self.primers.get("5F"), self.primers.get("6R")) {
+            let l = calc_amp(f5, r6);
+            if l > 0 {
+                self.p56_len = l;
+            }
+            self.het56 = thermo.dhetero(&f5.seq, &r6.seq);
+        }
+        if let (Some(f7), Some(r8)) = (self.primers.get("7F"), self.primers.get("8R")) {
+            let l = calc_amp(f7, r8);
+            if l > 0 {
+                self.p78_len = l;
+                self.wt_len = l;
+            }
+        }
+
+        if let (Some(r2), Some(f3)) = (self.primers.get("2R"), self.primers.get("3F")) {
+            let r2_full = r2.full_seq();
+            let f3_full = f3.full_seq();
+            self.tail = TailStats {
+                dtm_2r: thermo.tm(r2_full) - r2.tm,
+                dtm_3f: thermo.tm(f3_full) - f3.tm,
+                hp_2r: thermo.dhairpin(r2_full),
+                hp_3f: thermo.dhairpin(f3_full),
+                hd_2r: thermo.dhomodim(r2_full),
+                hd_3f: thermo.dhomodim(f3_full),
+            };
+            if r2.g_start > 0 && f3.g_start > 0 {
+                if self.strand == "+" {
+                    self.margin_2r = self.start - 1 - r2.g_end;
+                    self.margin_3f = f3.g_start - 1 - self.end;
+                } else {
+                    self.margin_2r = r2.g_start - 1 - self.end;
+                    self.margin_3f = self.start - 1 - f3.g_end;
+                }
+                self.keep_2r = (-self.margin_2r).max(0);
+                self.keep_3f = (-self.margin_3f).max(0);
+            }
+            if let (Some(f7), Some(r8)) = (self.primers.get("7F"), self.primers.get("8R")) {
+                let left_a = calc_amp(f7, r2);
+                let right_a = calc_amp(f3, r8);
+                let ins = if self.insert_len > 0 {
+                    self.insert_len as i64
+                } else {
+                    cfg.insert_len as i64
+                };
+                if left_a > 0 && right_a > 0 {
+                    self.ko_len = left_a + ins + right_a;
+                    self.delta_len = self.ko_len - self.wt_len;
+                }
+            }
+        }
+
+        self.cross.clear();
+        for i in 0..PRIMER_ORDER.len() {
+            for j in (i + 1)..PRIMER_ORDER.len() {
+                let na = PRIMER_ORDER[i];
+                let nb = PRIMER_ORDER[j];
+                if let (Some(pa), Some(pb)) = (self.primers.get(na), self.primers.get(nb)) {
+                    self.cross.push(CrossDimer {
+                        a: na.to_string(),
+                        b: nb.to_string(),
+                        dg: thermo.dhetero(&pa.seq, &pb.seq),
+                        td: thermo.thetero(&pa.seq, &pb.seq),
+                        run3: three_prime_run(&pa.seq, &pb.seq),
+                    });
+                }
+            }
+        }
+
+        self.warnings = warnings_of(self, cfg);
+        self.rows = build_rows(self);
+    }
 }
 
 pub fn warnings_of(r: &DesignResult, cfg: &Config) -> Vec<String> {
@@ -1641,11 +1820,7 @@ pub fn design_many(
 
 pub fn meta(cfg: &Config, thermo: &ThermoCalc, profile: Option<&GenomeProfile>) -> MetaInfo {
     let backend = thermo.backend();
-    let warn = if backend.model_name() != "primer3" {
-        "当前使用的是纯 Rust 热力学模型（thermo.rs）：Tm/二级结构为近似口径，选点结果与 primer3 版本可能不同。".to_string()
-    } else {
-        String::new()
-    };
+    let warn = String::new();
     let (genome_name, genome_id) = match profile {
         Some(p) => {
             if let Some(ref st) = p.stats {

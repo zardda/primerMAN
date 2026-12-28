@@ -1,7 +1,10 @@
 pub mod align;
+pub mod auto_annotate;
+pub mod cloning;
 pub mod oligo_tools;
 pub mod io;
 pub mod motif_scan;
+pub mod plasmid_io;
 pub mod restriction;
 pub mod search;
 pub mod structure;

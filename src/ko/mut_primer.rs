@@ -61,6 +61,80 @@ fn codon_aa(codon: &str) -> &'static str {
     }
 }
 
+pub fn codon_aa3(codon: &str) -> &'static str {
+    codon_aa(codon)
+}
+
+pub fn codon_aa1(codon: &str) -> char {
+    match codon {
+        "TTT" | "TTC" => 'F',
+        "TTA" | "TTG" | "CTT" | "CTC" | "CTA" | "CTG" => 'L',
+        "ATT" | "ATC" | "ATA" => 'I',
+        "ATG" => 'M',
+        "GTT" | "GTC" | "GTA" | "GTG" => 'V',
+        "TCT" | "TCC" | "TCA" | "TCG" | "AGT" | "AGC" => 'S',
+        "CCT" | "CCC" | "CCA" | "CCG" => 'P',
+        "ACT" | "ACC" | "ACA" | "ACG" => 'T',
+        "GCT" | "GCC" | "GCA" | "GCG" => 'A',
+        "TAT" | "TAC" => 'Y',
+        "TAA" | "TAG" | "TGA" => '*',
+        "CAT" | "CAC" => 'H',
+        "CAA" | "CAG" => 'Q',
+        "AAT" | "AAC" => 'N',
+        "AAA" | "AAG" => 'K',
+        "GAT" | "GAC" => 'D',
+        "GAA" | "GAG" => 'E',
+        "TGT" | "TGC" => 'C',
+        "TGG" => 'W',
+        "CGT" | "CGC" | "CGA" | "CGG" | "AGA" | "AGG" => 'R',
+        "GGT" | "GGC" | "GGA" | "GGG" => 'G',
+        _ => '?',
+    }
+}
+
+pub fn aa_property_zh(aa1: char) -> &'static str {
+    match aa1 {
+        'A' | 'V' | 'I' | 'L' | 'M' | 'F' | 'W' | 'P' => "疏水/非极性",
+        'G' | 'S' | 'T' | 'C' | 'Y' | 'N' | 'Q' => "极性不带电",
+        'K' | 'R' | 'H' => "碱性(正电)",
+        'D' | 'E' => "酸性(负电)",
+        '*' => "终止密码子",
+        _ => "未知",
+    }
+}
+
+pub fn translate_cds_1letter(cds: &[u8]) -> String {
+    let mut out = String::with_capacity(cds.len() / 3);
+    for chunk in cds.chunks_exact(3) {
+        let c = String::from_utf8_lossy(chunk).to_ascii_uppercase();
+        out.push(codon_aa1(&c));
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodonComparison {
+    pub codon_pos: usize,
+    pub cds_start_1based: usize,
+    pub wt_codon: String,
+    pub mut_codon: String,
+    pub wt_aa3: String,
+    pub wt_aa1: char,
+    pub mut_aa3: String,
+    pub mut_aa1: char,
+    pub is_mutated: bool,
+    pub mut_offset_in_codon: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MutSeqComparison {
+    pub window_start_cds: usize,
+    pub window_end_cds: usize,
+    pub codons: Vec<CodonComparison>,
+    pub wt_prop: String,
+    pub mut_prop: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TxSummary {
     pub tx: String,
@@ -134,6 +208,10 @@ pub struct MutItem {
     pub f7: Option<OuterRef>,
     pub r8: Option<OuterRef>,
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub candidates: Vec<OverlapPair>,
+    #[serde(default)]
+    pub seq_comparison: Option<MutSeqComparison>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +231,14 @@ pub struct MutResult {
     pub r8: Option<OuterRef>,
     pub svg: String,
     pub text: String,
+    #[serde(default)]
+    pub wt_cds: String,
+    #[serde(default)]
+    pub mut_cds_all: String,
+    #[serde(default)]
+    pub wt_protein: String,
+    #[serde(default)]
+    pub mut_protein_all: String,
 }
 
 pub fn list_cds_transcripts(g: &Gene) -> Vec<TxSummary> {
@@ -361,7 +447,66 @@ fn has_run_5(s: &str) -> bool {
         .any(|w| matches!(w[0], b'A' | b'C' | b'G' | b'T') && w.iter().all(|&x| x == w[0]))
 }
 
-fn pick_overlap_pair(
+fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Option<MutSeqComparison> {
+    if pos == 0 || pos > cds_seq.len() || cds_seq.len() < 3 {
+        return None;
+    }
+    let total_codons = cds_seq.len() / 3;
+    let c_idx = (pos - 1) / 3;
+    if c_idx >= total_codons {
+        return None;
+    }
+    let offset = (pos - 1) % 3;
+    let start_c = c_idx.saturating_sub(5);
+    let end_c = (c_idx + 6).min(total_codons); // exclusive
+
+    let mut codons = Vec::with_capacity(end_c - start_c);
+    let mut wt_prop = String::new();
+    let mut mut_prop = String::new();
+
+    for ci in start_c..end_c {
+        let b0 = ci * 3;
+        let wt_c = String::from_utf8_lossy(&cds_seq[b0..b0 + 3]).to_ascii_uppercase();
+        let is_mut = ci == c_idx;
+        let mut_c = if is_mut {
+            let mut bytes = wt_c.as_bytes().to_vec();
+            bytes[offset] = mut_base.to_ascii_uppercase() as u8;
+            String::from_utf8_lossy(&bytes).into_owned()
+        } else {
+            wt_c.clone()
+        };
+        let wt_aa3 = codon_aa(&wt_c).to_string();
+        let wt_aa1 = codon_aa1(&wt_c);
+        let mut_aa3 = codon_aa(&mut_c).to_string();
+        let mut_aa1 = codon_aa1(&mut_c);
+        if is_mut {
+            wt_prop = aa_property_zh(wt_aa1).to_string();
+            mut_prop = aa_property_zh(mut_aa1).to_string();
+        }
+        codons.push(CodonComparison {
+            codon_pos: ci + 1,
+            cds_start_1based: b0 + 1,
+            wt_codon: wt_c,
+            mut_codon: mut_c,
+            wt_aa3,
+            wt_aa1,
+            mut_aa3,
+            mut_aa1,
+            is_mutated: is_mut,
+            mut_offset_in_codon: if is_mut { Some(offset) } else { None },
+        });
+    }
+
+    Some(MutSeqComparison {
+        window_start_cds: start_c * 3 + 1,
+        window_end_cds: end_c * 3,
+        codons,
+        wt_prop,
+        mut_prop,
+    })
+}
+
+fn pick_overlap_candidates(
     ch: &[u8],
     g_pos: i64,
     strand: char,
@@ -369,9 +514,9 @@ fn pick_overlap_pair(
     thermo: &ThermoCalc,
     target_tm_f: f64,
     target_tm_r: f64,
-) -> Result<OverlapPair> {
+) -> Result<(OverlapPair, Vec<OverlapPair>)> {
     let n_ch = ch.len() as i64;
-    let mut best: Option<OverlapPair> = None;
+    let mut all: Vec<OverlapPair> = Vec::new();
 
     for fl_l in 10..=21usize {
         for fl_r in 10..=21usize {
@@ -433,31 +578,44 @@ fn pick_overlap_pair(
                     sc += 4.5;
                 }
             }
-            if best.as_ref().map_or(true, |b| sc < b.sc) {
-                best = Some(OverlapPair {
-                    mark_f: highlight(&seq_f, fl_l),
-                    mark_r: highlight(&seq_r, fl_r),
-                    len: seq_f.len(),
-                    seq_f,
-                    seq_r,
-                    left_len: fl_l,
-                    right_len: fl_r,
-                    g_start: gs,
-                    g_end: ge,
-                    tm_full: round_n(tm_f, 1),
-                    tm_wt_f: round_n(tm_wt_f, 1),
-                    tm_wt_r: round_n(tm_wt_r, 1),
-                    gc: round_n(gc, 1),
-                    hp: round_n(hp, 2),
-                    hd: round_n(hd, 2),
-                    sc,
-                    mut_idx_f: fl_l + 1,
-                    mut_idx_r: fl_r + 1,
-                });
+            all.push(OverlapPair {
+                mark_f: highlight(&seq_f, fl_l),
+                mark_r: highlight(&seq_r, fl_r),
+                len: seq_f.len(),
+                seq_f,
+                seq_r,
+                left_len: fl_l,
+                right_len: fl_r,
+                g_start: gs,
+                g_end: ge,
+                tm_full: round_n(tm_f, 1),
+                tm_wt_f: round_n(tm_wt_f, 1),
+                tm_wt_r: round_n(tm_wt_r, 1),
+                gc: round_n(gc, 1),
+                hp: round_n(hp, 2),
+                hd: round_n(hd, 2),
+                sc,
+                mut_idx_f: fl_l + 1,
+                mut_idx_r: fl_r + 1,
+            });
+        }
+    }
+    if all.is_empty() {
+        bail!("突变位点附近序列含 N 或靠近染色体末端，无法设计等长重叠引物");
+    }
+    all.sort_by(|a, b| a.sc.partial_cmp(&b.sc).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen = HashSet::new();
+    let mut top = Vec::with_capacity(12);
+    for cand in all {
+        if seen.insert(cand.seq_f.clone()) {
+            top.push(cand);
+            if top.len() >= 12 {
+                break;
             }
         }
     }
-    best.ok_or_else(|| anyhow::anyhow!("突变位点附近序列含 N 或靠近染色体末端，无法设计等长重叠引物"))
+    let best = top[0].clone();
+    Ok((best, top))
 }
 
 fn get_outer_78(
@@ -523,6 +681,264 @@ fn get_outer_78(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscriptCdsPreview {
+    pub gene: String,
+    pub tx: String,
+    pub chrom: String,
+    pub strand: String,
+    pub start: i64,
+    pub end: i64,
+    pub cds_seq: String,
+    pub protein_1letter: String,
+    pub is_atg: bool,
+    pub mod3_ok: bool,
+    pub from_custom_cds: bool,
+}
+
+/// Resolve either a gene ID / alias OR a direct transcript ID (e.g. `FG2G33560T1`).
+/// Returns `(gene_id, matched_transcript_opt)`.
+pub fn resolve_gene_or_transcript(ds: &GenomeDataset, id_raw: &str) -> Option<(String, Option<String>)> {
+    let q = id_raw.trim();
+    if q.is_empty() {
+        return None;
+    }
+    if let Some(gid) = ds.resolve(q) {
+        return Some((gid, None));
+    }
+    let q_up = q.to_ascii_uppercase();
+    for (gid, g) in &ds.genes {
+        for tid in &g.tx {
+            if tid.to_ascii_uppercase() == q_up {
+                return Some((gid.clone(), Some(tid.clone())));
+            }
+        }
+    }
+    None
+}
+
+/// Load a transcript's spliced CDS and translated 1-letter protein directly from the active genome
+/// for interactive DNA/protein alignment viewing and manual/automatic primer design.
+pub fn load_transcript_cds_preview(
+    ds: &GenomeDataset,
+    id_raw: &str,
+    tx_override: Option<&str>,
+) -> Result<(TranscriptCdsPreview, Vec<TxSummary>)> {
+    let Some((gid, resolved_tx)) = resolve_gene_or_transcript(ds, id_raw) else {
+        bail!("未找到基因或转录本 {}（可输入基因号、转录本号，或直接粘贴 CDS 序列）", id_raw.trim());
+    };
+    let g = &ds.genes[&gid];
+    let tx_list = list_cds_transcripts(g);
+    if tx_list.is_empty() {
+        bail!("基因 {} 没有非 lncRNA 的 CDS 编码注释", gid);
+    }
+    let chosen_tx = tx_override
+        .filter(|t| !t.is_empty() && tx_list.iter().any(|x| x.tx == *t))
+        .map(|s| s.to_string())
+        .or_else(|| resolved_tx.filter(|t| tx_list.iter().any(|x| x.tx == *t)))
+        .unwrap_or_else(|| tx_list[0].tx.clone());
+    let cmap = build_cds_map(ds, g, &chosen_tx)?;
+    let cds_seq = String::from_utf8_lossy(&cmap.cds_seq).to_ascii_uppercase();
+    let protein_1letter = translate_cds_1letter(&cmap.cds_seq);
+    Ok((
+        TranscriptCdsPreview {
+            gene: gid,
+            tx: chosen_tx,
+            chrom: cmap.chrom,
+            strand: cmap.strand.to_string(),
+            start: g.start,
+            end: g.end,
+            cds_seq,
+            protein_1letter,
+            is_atg: cmap.is_atg,
+            mod3_ok: cmap.mod3_ok,
+            from_custom_cds: false,
+        },
+        tx_list,
+    ))
+}
+
+/// Strip FASTA header lines, whitespace, and digits, converting U->T and keeping A/C/G/T/N.
+pub fn sanitize_cds_input(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with('>') {
+            continue;
+        }
+        for b in t.bytes() {
+            match b.to_ascii_uppercase() {
+                b'A' | b'C' | b'G' | b'T' | b'N' => out.push(b.to_ascii_uppercase() as char),
+                b'U' => out.push('T'),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Design overlap-extension point mutation primers directly from a pasted or imported
+/// transcript CDS sequence (no genome dataset required).
+pub fn design_mutations_from_cds(
+    name: &str,
+    tx_label: &str,
+    cds_raw: &str,
+    muts_raw: &str,
+    thermo: &ThermoCalc,
+) -> Result<MutResult> {
+    let cds_clean = sanitize_cds_input(cds_raw);
+    if cds_clean.len() < 30 {
+        bail!(
+            "转录本 CDS 序列过短（当前 {} bp，至少需要 30 bp 才能设计重叠点突变引物）",
+            cds_clean.len()
+        );
+    }
+    let cds_bytes = cds_clean.as_bytes().to_vec();
+    let muts = parse_mutations(muts_raw)?;
+    let gene_name = if name.trim().is_empty() {
+        "CustomCDS".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    let chosen_tx = if tx_label.trim().is_empty() {
+        format!("{}_CDS", gene_name)
+    } else {
+        tx_label.trim().to_string()
+    };
+
+    let mut global_notes = vec![
+        "基于直接输入的转录本 CDS 序列设计等长重叠点突变引物（Mut-F / Mut-R）；如需外侧引物 7F/8R 可在卡片下拉菜单中从引物库指定".to_string(),
+    ];
+    if !cds_bytes.starts_with(b"ATG") {
+        global_notes.push("提示：该转录本 CDS 不以 ATG 开头，请核实阅读框起始位置".to_string());
+    }
+    if cds_bytes.len() % 3 != 0 {
+        global_notes.push(format!(
+            "提示：CDS 长度（{} bp）非 3 的倍数，蛋白翻译结果仅供参考",
+            cds_bytes.len()
+        ));
+    }
+
+    let mut mut_cds_bytes = cds_bytes.clone();
+    let mut items = Vec::with_capacity(muts.len());
+
+    for (idx0, m) in muts.iter().enumerate() {
+        let idx = idx0 + 1;
+        let pos = m.pos;
+        if pos < 1 || pos > cds_bytes.len() {
+            bail!(
+                "突变位点 {} 超出 {} 的 CDS 长度范围（1–{} bp）",
+                pos,
+                chosen_tx,
+                cds_bytes.len()
+            );
+        }
+        let wt_base = cds_bytes[pos - 1] as char;
+        if let Some(expected_wt) = m.wt {
+            if expected_wt != wt_base {
+                bail!(
+                    "第 {} 位参考碱基校验失败：{} 实际为 {}（你输入了 {}>{}），请核对序列或位点",
+                    pos, chosen_tx, wt_base, expected_wt, m.mut_base
+                );
+            }
+        }
+        if m.mut_base == wt_base {
+            bail!("第 {} 位原本就是 {}，没有发生突变", pos, wt_base);
+        }
+        mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
+        let g_pos = pos as i64;
+        let aa = aa_change(&cds_bytes, pos, m.mut_base);
+        let seq_comparison = build_mut_seq_comparison(&cds_bytes, pos, m.mut_base);
+        let (pair, candidates) =
+            pick_overlap_candidates(&cds_bytes, g_pos, '+', m.mut_base, thermo, 60.0, 60.0)?;
+
+        let mut notes = Vec::new();
+        if aa.kind == "nonsense" {
+            notes.push("产生提前终止密码子".to_string());
+        }
+        if aa.kind == "synonymous" {
+            notes.push("同义突变（不改变氨基酸）".to_string());
+        }
+        if pair.hp <= -4.0 {
+            notes.push(format!("发夹 ΔG={:.2} 偏强，建议关注退火", pair.hp));
+        }
+        if pair.hd <= -9.0 {
+            notes.push(format!("自二聚 ΔG={:.2} 偏强，建议 PAGE 纯化", pair.hd));
+        }
+
+        let name_f = if muts.len() > 1 {
+            format!("Mut{}-F", idx)
+        } else {
+            "Mut-F".to_string()
+        };
+        let name_r = if muts.len() > 1 {
+            format!("Mut{}-R", idx)
+        } else {
+            "Mut-R".to_string()
+        };
+        items.push(MutItem {
+            idx,
+            name_f,
+            name_r,
+            pos,
+            wt: wt_base.to_string(),
+            mut_base: m.mut_base.to_string(),
+            mut_tag: format!("c.{}{}>{}", pos, wt_base, m.mut_base),
+            g_pos,
+            aa,
+            splice_dist: 999,
+            pair,
+            left_len: None,
+            right_len: None,
+            full_len: None,
+            dtm_left: None,
+            dtm_right: None,
+            ta_left: None,
+            ta_right: None,
+            f7: None,
+            r8: None,
+            notes,
+            candidates,
+            seq_comparison,
+        });
+    }
+
+    let wt_cds = cds_clean;
+    let mut_cds_all = String::from_utf8_lossy(&mut_cds_bytes).to_ascii_uppercase();
+    let wt_protein = translate_cds_1letter(&cds_bytes);
+    let mut_protein_all = translate_cds_1letter(&mut_cds_bytes);
+    let cds_len = cds_bytes.len();
+
+    let mut res = MutResult {
+        gene: gene_name,
+        tx: chosen_tx.clone(),
+        tx_list: vec![TxSummary {
+            tx: chosen_tx,
+            cds_len: cds_len as i64,
+            n_exons: 1,
+        }],
+        chrom: "CustomCDS".to_string(),
+        strand: "+".to_string(),
+        start: 1,
+        end: cds_len as i64,
+        cds_len,
+        segs: vec![[1, cds_len as i64]],
+        global_notes,
+        items,
+        f7: None,
+        r8: None,
+        svg: String::new(),
+        text: String::new(),
+        wt_cds,
+        mut_cds_all,
+        wt_protein,
+        mut_protein_all,
+    };
+    res.svg = build_mut_svg(&res, 1000);
+    res.text = render_mut(&res);
+    Ok(res)
+}
+
 pub fn design_mutations(
     ds: &GenomeDataset,
     cfg: &Config,
@@ -532,8 +948,8 @@ pub fn design_mutations(
     tx: Option<&str>,
     outer_78: Option<&IndexMap<String, Primer>>,
 ) -> Result<MutResult> {
-    let Some(gid) = ds.resolve(gid_raw) else {
-        bail!("未找到基因 {}（请检查编号，或改用别名编号）", gid_raw.trim());
+    let Some((gid, resolved_tx)) = resolve_gene_or_transcript(ds, gid_raw) else {
+        bail!("未找到基因或转录本 {}（请检查编号，或改用别名/直接粘贴 CDS）", gid_raw.trim());
     };
     let g = &ds.genes[&gid];
     let tx_list = list_cds_transcripts(g);
@@ -543,6 +959,7 @@ pub fn design_mutations(
     let chosen_tx = tx
         .filter(|t| !t.is_empty() && tx_list.iter().any(|x| x.tx == *t))
         .map(|s| s.to_string())
+        .or_else(|| resolved_tx.filter(|t| tx_list.iter().any(|x| x.tx == *t)))
         .unwrap_or_else(|| tx_list[0].tx.clone());
     let cmap = build_cds_map(ds, g, &chosen_tx)?;
     let ch = &ds.seqs[&cmap.chrom];
@@ -572,6 +989,9 @@ pub fn design_mutations(
         global_notes.push(outer_note);
     }
 
+    let wt_cds = String::from_utf8_lossy(&cmap.cds_seq).to_ascii_uppercase();
+    let mut mut_cds_bytes = cmap.cds_seq.clone();
+
     let mut items = Vec::with_capacity(muts.len());
     for (idx0, m) in muts.iter().enumerate() {
         let idx = idx0 + 1;
@@ -596,11 +1016,14 @@ pub fn design_mutations(
         if m.mut_base == wt_base {
             bail!("第 {} 位原本就是 {}，没有发生突变", pos, wt_base);
         }
+        mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
         let g_pos = cmap.coords[pos - 1];
         let aa = aa_change(&cmap.cds_seq, pos, m.mut_base);
+        let seq_comparison = build_mut_seq_comparison(&cmap.cds_seq, pos, m.mut_base);
         let tgt_f = r8.as_ref().map(|x| round_n(x.tm, 1)).unwrap_or(60.0);
         let tgt_r = f7.as_ref().map(|x| round_n(x.tm, 1)).unwrap_or(60.0);
-        let pair = pick_overlap_pair(ch, g_pos, strand, m.mut_base, thermo, tgt_f, tgt_r)?;
+        let (pair, candidates) =
+            pick_overlap_candidates(ch, g_pos, strand, m.mut_base, thermo, tgt_f, tgt_r)?;
         let sd = splice_dist(&cmap.segs, g_pos);
         let mut notes = Vec::new();
         if sd <= 5 {
@@ -679,8 +1102,14 @@ pub fn design_mutations(
             f7: f7.clone(),
             r8: r8.clone(),
             notes,
+            candidates,
+            seq_comparison,
         });
     }
+
+    let mut_cds_all = String::from_utf8_lossy(&mut_cds_bytes).to_ascii_uppercase();
+    let wt_protein = translate_cds_1letter(&cmap.cds_seq);
+    let mut_protein_all = translate_cds_1letter(&mut_cds_bytes);
 
     let mut res = MutResult {
         gene: gid,
@@ -698,10 +1127,81 @@ pub fn design_mutations(
         r8,
         svg: String::new(),
         text: String::new(),
+        wt_cds,
+        mut_cds_all,
+        wt_protein,
+        mut_protein_all,
     };
     res.svg = build_mut_svg(&res, 1000);
     res.text = render_mut(&res);
     Ok(res)
+}
+
+impl MutResult {
+    /// Switch the active overlap primer pair for mutation `item_idx` to candidate `cand_idx`
+    /// and recalculate amplicon lengths, ΔTm, suggested Ta, SVG, and text report.
+    pub fn select_candidate_pair(&mut self, item_idx: usize, cand_idx: usize) {
+        let Some(item) = self.items.get_mut(item_idx) else {
+            return;
+        };
+        let Some(cand) = item.candidates.get(cand_idx).cloned() else {
+            return;
+        };
+        item.pair = cand;
+        self.recalc_item_outer_metrics(item_idx);
+        self.svg = build_mut_svg(self, 1000);
+        self.text = render_mut(self);
+    }
+
+    /// Replace outer 7F or 8R primer (e.g., chosen from Primer Database) and recalculate Ta/ΔTm.
+    pub fn set_custom_outer_primer(&mut self, is_7f: bool, name: String, seq: String, tm: f64) {
+        let target = if is_7f { &mut self.f7 } else { &mut self.r8 };
+        let (gs, ge) = target
+            .as_ref()
+            .map(|x| (x.g_start, x.g_end))
+            .unwrap_or((self.start, self.end));
+        let updated = OuterRef {
+            name,
+            seq,
+            tm: round_n(tm, 1),
+            g_start: gs,
+            g_end: ge,
+        };
+        *target = Some(updated);
+        let n = self.items.len();
+        for i in 0..n {
+            self.items[i].f7 = self.f7.clone();
+            self.items[i].r8 = self.r8.clone();
+            self.recalc_item_outer_metrics(i);
+        }
+        self.svg = build_mut_svg(self, 1000);
+        self.text = render_mut(self);
+    }
+
+    fn recalc_item_outer_metrics(&mut self, item_idx: usize) {
+        let plus = self.strand == "+";
+        let Some(item) = self.items.get_mut(item_idx) else {
+            return;
+        };
+        if let (Some(ref f7r), Some(ref r8r)) = (&self.f7, &self.r8) {
+            let (f7_5, r8_5, mf_5, mr_5) = if plus {
+                (f7r.g_start, r8r.g_end, item.pair.g_start, item.pair.g_end)
+            } else {
+                (f7r.g_end, r8r.g_start, item.pair.g_end, item.pair.g_start)
+            };
+            if f7r.g_start > 0 && r8r.g_start > 0 && item.pair.g_start > 0 {
+                item.left_len = Some((mr_5 - f7_5).abs() + 1);
+                item.right_len = Some((r8_5 - mf_5).abs() + 1);
+                item.full_len = Some((r8_5 - f7_5).abs() + 1);
+            }
+            let dl = round_n(item.pair.tm_wt_r - f7r.tm, 1);
+            let dr = round_n(item.pair.tm_wt_f - r8r.tm, 1);
+            item.dtm_left = Some(dl);
+            item.dtm_right = Some(dr);
+            item.ta_left = Some(round_n(f7r.tm.min(item.pair.tm_wt_r) - 2.5, 1));
+            item.ta_right = Some(round_n(r8r.tm.min(item.pair.tm_wt_f) - 2.5, 1));
+        }
+    }
 }
 
 pub fn build_mut_svg(r: &MutResult, width: i64) -> String {

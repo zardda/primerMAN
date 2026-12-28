@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $appName = 'primerMAN'
-$appVersion = '0.3.2'
+$appVersion = '0.4.0'
 $publisher = 'zardda'
 $sourceDir = $PSScriptRoot
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\$appName"
@@ -16,7 +16,7 @@ $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$appN
 # Create install directory and copy payload
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 
-$filesToCopy = @('primerMAN.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt', 'README.md', 'config.json.example')
+$filesToCopy = @('primerMAN.exe', 'primerman-cli.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt', 'README.md', 'config.json.example')
 foreach ($file in $filesToCopy) {
     $src = Join-Path $sourceDir $file
     if (Test-Path $src) {

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Installer
+    name: Build Windows Installer & CLI
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,10 +21,17 @@ jobs:
       - name: Run tests
         run: cargo test
 
-      - name: Build release binary
-        run: cargo build --release --bin primerMAN
+      - name: Build release binaries (GUI + CLI)
+        run: cargo build --release --bin primerMAN --bin primerman-cli
 
-      - name: Build Inno Setup installer
+      - name: Smoke test primerman-cli
+        shell: pwsh
+        run: |
+          .\target\release\primerman-cli.exe --help | Out-Null
+          .\target\release\primerman-cli.exe --version
+          .\target\release\primerman-cli.exe schema --format mcp | Out-Null
+
+      - name: Build Inno Setup installer & standalone CLI archive
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -37,17 +44,27 @@ jobs:
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
           & $iscc packaging\windows\primerMAN.iss
-          Get-Item dist\primerMAN-0.3.2-windows-x64-setup.exe
+          Get-Item dist\primerMAN-0.4.0-windows-x64-setup.exe
 
-      - name: Upload Windows installer artifact
+          $cliStage = Join-Path $env:TEMP 'primerman-cli-0.4.0-windows-x64'
+          if (Test-Path $cliStage) { Remove-Item -Recurse -Force $cliStage }
+          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+          Copy-Item target\release\primerman-cli.exe $cliStage\
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.txt, README.md, docs\AI_CLI_GUIDE.md $cliStage\
+          Compress-Archive -Path "$cliStage\*" -DestinationPath dist\primerman-cli-0.4.0-windows-x64.zip -Force
+          Get-Item dist\primerman-cli-0.4.0-windows-x64.zip
+
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: windows-installer
-          path: dist/primerMAN-0.3.2-windows-x64-setup.exe
+          name: windows-artifacts
+          path: |
+            dist/primerMAN-0.4.0-windows-x64-setup.exe
+            dist/primerman-cli-0.4.0-windows-x64.zip
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS Universal DMG
+    name: Build macOS Universal DMG & CLI
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,27 +76,49 @@ jobs:
       - name: Run tests
         run: cargo test
 
-      - name: Build ARM64 and x86_64 release binaries
+      - name: Build ARM64 and x86_64 release binaries (GUI + CLI)
         run: |
-          cargo build --release --bin primerMAN --target aarch64-apple-darwin
-          cargo build --release --bin primerMAN --target x86_64-apple-darwin
+          cargo build --release --bin primerMAN --bin primerman-cli --target aarch64-apple-darwin
+          cargo build --release --bin primerMAN --bin primerman-cli --target x86_64-apple-darwin
 
-      - name: Create universal binary and DMG installer
+      - name: Create universal binaries, DMG installer, and standalone CLI archive
         run: |
           mkdir -p dist
           lipo -create \
             -output target/primerMAN-universal \
             target/aarch64-apple-darwin/release/primerMAN \
             target/x86_64-apple-darwin/release/primerMAN
-          file target/primerMAN-universal
-          chmod +x packaging/macos/build_dmg.sh
-          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.3.2-macos-universal.dmg
+          lipo -create \
+            -output target/primerman-cli-universal \
+            target/aarch64-apple-darwin/release/primerman-cli \
+            target/x86_64-apple-darwin/release/primerman-cli
+          file target/primerMAN-universal target/primerman-cli-universal
+          ./target/primerman-cli-universal --help >/dev/null
+          ./target/primerman-cli-universal --version
+          ./target/primerman-cli-universal schema --format mcp >/dev/null
 
-      - name: Upload macOS installer artifact
+          chmod +x packaging/macos/build_dmg.sh
+          ./packaging/macos/build_dmg.sh \
+            target/primerMAN-universal \
+            dist/primerMAN-0.4.0-macos-universal.dmg \
+            target/primerman-cli-universal
+
+          CLI_STAGE="target/primerman-cli-0.4.0-macos-universal"
+          rm -rf "${CLI_STAGE}"
+          mkdir -p "${CLI_STAGE}"
+          cp target/primerman-cli-universal "${CLI_STAGE}/primerman-cli"
+          chmod +x "${CLI_STAGE}/primerman-cli"
+          cp LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt README.md docs/AI_CLI_GUIDE.md "${CLI_STAGE}/"
+          tar -czf dist/primerman-cli-0.4.0-macos-universal.tar.gz -C target "primerman-cli-0.4.0-macos-universal"
+          ls -lh dist/
+
+      - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-installer
-          path: dist/primerMAN-0.3.2-macos-universal.dmg
+          name: macos-artifacts
+          path: |
+            dist/primerMAN-0.4.0-macos-universal.dmg
+            dist/primerman-cli-0.4.0-macos-universal.tar.gz
           if-no-files-found: error
 
   publish-release:
@@ -89,16 +128,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download Windows installer
+      - name: Download Windows release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: windows-installer
+          name: windows-artifacts
           path: dist
 
-      - name: Download macOS installer
+      - name: Download macOS release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macos-installer
+          name: macos-artifacts
           path: dist
 
       - name: Create or update GitHub Release
@@ -107,18 +146,32 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${TAG}" != v* ]]; then
-            TAG="v0.3.2"
+            TAG="v0.4.0"
           fi
           ls -lh dist/
+          ASSETS=(
+            "dist/primerMAN-0.4.0-windows-x64-setup.exe"
+            "dist/primerman-cli-0.4.0-windows-x64.zip"
+            "dist/primerMAN-0.4.0-macos-universal.dmg"
+            "dist/primerman-cli-0.4.0-macos-universal.tar.gz"
+          )
+          NOTES=$(cat <<'EOF'
+          ## primerMAN v0.4.0
+
+          Windows x64 installer, macOS Universal (Apple Silicon + Intel) DMG installer (both bundling `primerMAN` GUI and `primerman-cli`), plus standalone `primerman-cli` archives.
+
+          ### Highlights
+          - **Markdown Whiteboard & Freeform MD Note**: Bidirectional plain-text Markdown card canvas + freeform Markdown document mode with 5-color highlights, below-sequence reverse complement rendering, PCR amplicon size display, and 1-click send selected DNA/RC to Sequence Manager.
+          - **AI-Agent CLI & MCP Server (`primerman-cli`)**: Zero-dependency JSON CLI and Model Context Protocol (MCP) JSON-RPC 2.0 stdio server exposing 36 molecular biology tools (`docs/AI_CLI_GUIDE.md`).
+          - **Interactive Plasmid Map & Molecular Cloning Suite**: Circular/linear interactive plasmid maps with custom restriction enzyme selection and collision-free label layout, GenBank (`.gb`/`.gbk`) and `.dna`/`.pmdna` I/O, pure-Rust auto-annotation, plus Simulated Digest Gel, Ligation, Golden Gate, Gibson Assembly, and Gateway BP/LR workflows.
+          - **Connected Card-Flow Redesign for Knockout & Point Mutation**: Unified 11-card Split-Marker Knockout (`1F–8R`) canvas with copyable primer table, fragment size summary, and schematic track; Point Mutation (`OE-PCR`) interactive transcript/CDS DNA-vs-Protein codon viewer with manual primer pulling and 1-click site picking.
+          - **Zero New Third-Party Crates**: Keeps the exact upstream MIT/open-source dependency tree. Extended modules were co-designed and implemented with the assistance of Google Gemini (Co-Scientist Workbench AI).
+          EOF
+          )
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" \
-              dist/primerMAN-0.3.2-windows-x64-setup.exe \
-              dist/primerMAN-0.3.2-macos-universal.dmg \
-              --clobber
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${TAG}" \
-              dist/primerMAN-0.3.2-windows-x64-setup.exe \
-              dist/primerMAN-0.3.2-macos-universal.dmg \
+            gh release create "${TAG}" "${ASSETS[@]}" \
               --title "primerMAN ${TAG}" \
-              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG}. Compliance & Attribution Update: adds verbatim upstream MIT notice for HaidonKing/fg-knockout-primer-designer, corrects built-in Fusarium graminearum PH-1 metadata to NWAFU FgBase YL 1.0 (Lu et al., 2022, http://fgbase.wheatscab.com/, excluded from MIT License), bundles complete THIRD_PARTY_LICENSES.txt for all statically linked Rust crates and embedded default fonts (UFL-1.0, OFL-1.1, Hack/Bitstream Vera, Apache-2.0, BSD-3-Clause, Unicode-3.0, MIT), removes legacy binary .aln parser, and neutralizes module/UI naming."
+              --notes "${NOTES}"
           fi

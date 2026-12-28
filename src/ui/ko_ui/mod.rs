@@ -1,23 +1,39 @@
+pub mod card_flow;
 pub mod genome_modal;
 pub mod ko_tab;
 pub mod mut_tab;
 pub mod theme;
 
+use crate::bio::oligo_tools::{
+    calc_oligo_tm, complementarity_with_dna, fold_dna_mfe_zuker, run_mispriming_analysis,
+    two_primer_complementarity,
+};
 use crate::ko::config::{Config, MarkerInfo, WHEATSCAB_URL};
 use crate::ko::discover_app_dir;
-use crate::ko::engine::{design_many, meta, split_gids, DesignOutcome, MetaInfo};
+use crate::ko::engine::{
+    design_many, meta, split_gids, DesignOutcome, DesignResult, MetaInfo, Primer,
+};
 use crate::ko::export::{export_ko_csv, export_ko_xlsx, export_mut_csv, export_mut_xlsx};
 use crate::ko::genome::LncInfo;
-use crate::ko::mut_primer::{design_mutations, list_cds_transcripts, MutResult, TxSummary};
+use crate::ko::mut_primer::{
+    design_mutations, design_mutations_from_cds, list_cds_transcripts, load_transcript_cds_preview,
+    resolve_gene_or_transcript, MutResult, TranscriptCdsPreview, TxSummary,
+};
 use crate::ko::registry::{GenomeProfile, GenomeRegistry};
 use crate::ko::svg_render;
 use crate::ko::thermo::{ThermoBackend, ThermoCalc};
-use crate::model::database::DatabasePrimer;
+use crate::model::database::{DatabasePrimer, OrderOligoRow};
+use crate::model::iupac::{gc_percent, sanitize_dna};
+use crate::model::oligo::OligoRecord;
 use crate::model::preferences::Preferences;
 use crate::model::primer::PrimerStrand;
 use crate::model::sequence::SequenceDocument;
-use crate::ui::app::PrimerManApp;
+use crate::model::whiteboard::{CardAnnotation, CardColor, CardKind, WhiteboardCard};
+use crate::ui::app::{PrimerManApp, WorkspaceTab};
+use crate::ui::oligo_ui::OligoSubTab;
 use crate::ui::tr;
+use crate::ui::whiteboard_ui::WhiteboardViewMode;
+use card_flow::{DbPrimerOption, PrimerMenuAction};
 use eframe::egui;
 use genome_modal::{fmt_profile_stat, GenomeAction, GenomeModalState};
 use ko_tab::{KoAction, KoCardState, KoTabState};
@@ -48,6 +64,11 @@ enum BgEvent {
         gene: String,
         tx_list: Vec<TxSummary>,
     },
+    MutTranscriptLoaded {
+        preview: TranscriptCdsPreview,
+        tx_list: Vec<TxSummary>,
+    },
+    MutPreviewErr(String),
     MutDone {
         result: MutResult,
         svg_rgba: Option<(u32, u32, Vec<u8>)>,
@@ -268,6 +289,25 @@ impl KoModuleState {
                     self.mut_tab.last_loaded_gene = gene;
                     self.mut_tab.set_tx_list(tx_list, "");
                 }
+                BgEvent::MutTranscriptLoaded { preview, tx_list } => {
+                    self.mut_tab.busy = false;
+                    self.mut_tab.last_loaded_gene = preview.gene.clone();
+                    self.mut_tab.set_tx_list(tx_list, &preview.tx);
+                    let msg = format!(
+                        "已载入转录本 {} ({}) · CDS {} bp / 蛋白 {} aa（可在下方直接手动拉引物或点选点突变）",
+                        preview.gene,
+                        preview.tx,
+                        preview.cds_seq.len(),
+                        preview.protein_1letter.chars().count()
+                    );
+                    self.mut_tab.set_transcript_preview(preview);
+                    self.mut_tab.status = msg;
+                }
+                BgEvent::MutPreviewErr(msg) => {
+                    self.mut_tab.busy = false;
+                    self.mut_tab.status = format!("转录本载入失败：{}", msg);
+                    self.show_toast(msg, true);
+                }
                 BgEvent::MutDone {
                     result,
                     svg_rgba,
@@ -277,6 +317,23 @@ impl KoModuleState {
                     self.mut_tab.busy = false;
                     self.mut_tab.set_tx_list(result.tx_list.clone(), &result.tx);
                     self.mut_tab.last_loaded_gene = result.gene.clone();
+                    if !result.wt_cds.is_empty() {
+                        let is_custom = result.chrom == "CustomCDS";
+                        let prev = TranscriptCdsPreview {
+                            gene: result.gene.clone(),
+                            tx: result.tx.clone(),
+                            chrom: result.chrom.clone(),
+                            strand: result.strand.clone(),
+                            start: result.start,
+                            end: result.end,
+                            cds_seq: result.wt_cds.clone(),
+                            protein_1letter: result.wt_protein.clone(),
+                            is_atg: result.wt_cds.starts_with("ATG"),
+                            mod3_ok: result.wt_cds.len() % 3 == 0,
+                            from_custom_cds: is_custom,
+                        };
+                        self.mut_tab.set_transcript_preview(prev);
+                    }
                     self.mut_tab.status = format!(
                         "完成：{}（{}），生成 {} 对点突变引物，用时 {:.1} 秒",
                         result.gene,
@@ -458,7 +515,7 @@ impl KoModuleState {
                 guard.active_dataset()
             };
             if let Ok((_p, ds)) = loaded {
-                if let Some(gid) = ds.resolve(&gid_raw) {
+                if let Some((gid, _matched_tx)) = resolve_gene_or_transcript(&ds, &gid_raw) {
                     let list = list_cds_transcripts(&ds.genes[&gid]);
                     let _ = tx.send(BgEvent::MutTxLoaded {
                         gene: gid,
@@ -467,6 +524,48 @@ impl KoModuleState {
                     ctx.request_repaint();
                 }
             }
+        });
+    }
+
+    fn spawn_load_mut_preview(&mut self, ctx: &egui::Context, id_raw: String, tx_sel: String) {
+        let id_clean = id_raw.trim().to_string();
+        if id_clean.is_empty() {
+            self.mut_tab.status = "请先输入基因号或转录本号，或点击「📋 粘贴转录本 CDS」".to_string();
+            return;
+        }
+        self.mut_tab.busy = true;
+        self.mut_tab.status = format!("正在载入 {} 的转录本 DNA / 蛋白对照…", id_clean);
+        let tx_opt = if tx_sel.trim().is_empty() {
+            None
+        } else {
+            Some(tx_sel.trim().to_string())
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let reg = self.registry.clone();
+
+        std::thread::spawn(move || {
+            let loaded = {
+                let mut guard = reg.write().unwrap();
+                guard.active_dataset()
+            };
+            let (_profile, ds) = match loaded {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let _ = tx.send(BgEvent::MutPreviewErr(e.to_string()));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            match load_transcript_cds_preview(&ds, &id_clean, tx_opt.as_deref()) {
+                Ok((preview, tx_list)) => {
+                    let _ = tx.send(BgEvent::MutTranscriptLoaded { preview, tx_list });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::MutPreviewErr(e.to_string()));
+                }
+            }
+            ctx.request_repaint();
         });
     }
 
@@ -481,7 +580,7 @@ impl KoModuleState {
         let gid_raw = gid_raw.trim().to_string();
         let muts_raw = muts_raw.trim().to_string();
         if gid_raw.is_empty() {
-            self.mut_tab.status = "请先输入基因号".to_string();
+            self.mut_tab.status = "请先输入基因号或转录本号".to_string();
             return;
         }
         if muts_raw.is_empty() {
@@ -522,7 +621,7 @@ impl KoModuleState {
                     return;
                 }
             };
-            let resolved = ds.resolve(&gid_raw);
+            let resolved = resolve_gene_or_transcript(&ds, &gid_raw).map(|(g, _)| g);
             let outer = last_ko.as_ref().and_then(|list| {
                 list.iter().find_map(|o| {
                     if let DesignOutcome::Ok(r) = o {
@@ -550,6 +649,57 @@ impl KoModuleState {
                         None
                     };
                     let m = meta(&cfg, &thermo, Some(&profile));
+                    let _ = tx.send(BgEvent::MutDone {
+                        result: res,
+                        svg_rgba,
+                        meta: m,
+                        elapsed_s: t0.elapsed().as_secs_f64(),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgEvent::MutErr(e.to_string()));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_mutate_custom_cds(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        tx_label: String,
+        cds: String,
+        muts_raw: String,
+        prefs: Preferences,
+    ) {
+        let muts_raw = muts_raw.trim().to_string();
+        if muts_raw.is_empty() {
+            self.mut_tab.status = "请先输入或点选 CDS 点突变位点（例如 125C>G）".to_string();
+            return;
+        }
+        self.mut_tab.busy = true;
+        self.mut_tab.status = format!(
+            "正在使用 {} 基于输入转录本 CDS 自动生成点突变引物…",
+            self.backend.model_name()
+        );
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let cfg = self.cfg.clone();
+        let active_prof = self.active_profile().cloned();
+        let thermo = Arc::new(ThermoCalc::new_with_prefs(self.backend, prefs));
+        self.thermo = thermo.clone();
+
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            match design_mutations_from_cds(&name, &tx_label, &cds, &muts_raw, &thermo) {
+                Ok(res) => {
+                    let svg_rgba = if !res.svg.is_empty() {
+                        svg_render::render_svg_to_rgba(&res.svg, SVG_PREVIEW_SCALE).ok()
+                    } else {
+                        None
+                    };
+                    let m = meta(&cfg, &thermo, active_prof.as_ref());
                     let _ = tx.send(BgEvent::MutDone {
                         result: res,
                         svg_rgba,
@@ -949,7 +1099,7 @@ fn push_seq_to_manager(app: &mut PrimerManApp, name: String, desc: String, seq: 
     let len = seq.len();
     let doc = SequenceDocument::new_dna(app.alloc_doc_id(), name.clone(), desc, seq);
     app.push_document(doc);
-    app.active_tab = crate::ui::app::WorkspaceTab::SequenceManager;
+    app.active_tab = WorkspaceTab::SequenceManager;
     let msg = format!("已发送 {} ({} bp) 到「序列管理」", name, len);
     app.ko_state.show_toast(msg.clone(), false);
     app.set_status(msg, false);
@@ -978,6 +1128,648 @@ fn send_primers_to_db(app: &mut PrimerManApp, gene: &str, primers: Vec<(String, 
     app.set_status(msg, false);
 }
 
+fn build_db_primer_options(app: &PrimerManApp) -> Vec<DbPrimerOption> {
+    let tm_params = &app.oligo_tools.tm_params;
+    app.db_store
+        .active_set()
+        .primers
+        .iter()
+        .map(|p| {
+            let tm_est = calc_oligo_tm(&p.sequence, tm_params).thermo_tm;
+            DbPrimerOption {
+                name: p.name.clone(),
+                strand: p.strand,
+                sequence: p.sequence.clone(),
+                notes: p.notes.clone(),
+                tm_est,
+            }
+        })
+        .collect()
+}
+
+fn primer_from_db_entry(
+    slot: &str,
+    db_name: &str,
+    db_seq: &str,
+    thermo: &ThermoCalc,
+    r: &DesignResult,
+) -> Primer {
+    let seq = sanitize_dna(db_seq);
+    let forward = slot.ends_with('F');
+    let gc = gc_percent(&seq);
+    let tm = thermo.tm(&seq);
+    let hp = thermo.dhairpin(&seq);
+    let hd = thermo.dhomodim(&seq);
+    Primer {
+        len: seq.len(),
+        seq,
+        seq_full: None,
+        tail: None,
+        p5: 0,
+        p0: 0,
+        p1: 0,
+        forward,
+        gc,
+        tm,
+        hp,
+        hd,
+        sc: 0.0,
+        upen: 0.0,
+        zone: format!("DB:{}", db_name),
+        chrom: r.seqid.clone(),
+        g_start: 0,
+        g_end: 0,
+        spec: None,
+        utr: false,
+        adj_utr_bp: 0,
+        adj_utr_depth: 0,
+        adj_utr_len: 0,
+        other_gene: None,
+        other_kind: String::new(),
+        other_bp: 0,
+        other_non_utr_bp: 0,
+    }
+}
+
+fn handle_primer_menu_action(
+    app: &mut PrimerManApp,
+    ctx: &egui::Context,
+    act: PrimerMenuAction,
+) {
+    match act {
+        PrimerMenuAction::AnalyzeTm {
+            name,
+            seq,
+            partner_seq,
+        } => {
+            app.oligo_tools.primer1 = seq.clone();
+            if let Some(p2) = partner_seq {
+                app.oligo_tools.primer2 = p2;
+            }
+            let tm_res = calc_oligo_tm(&seq, &app.oligo_tools.tm_params);
+            let thermo_tm = tm_res.thermo_tm;
+            let hyb_tm = tm_res.hyb_tm;
+            let wallace_tm = tm_res.gc_at_tm;
+            app.oligo_tools.tm_result = Some(tm_res);
+            app.oligo_tools.sub_tab = OligoSubTab::MeltingTemp;
+            app.active_tab = WorkspaceTab::OligoTools;
+            let msg = format!(
+                "已载入 '{}' 进行三算法 Tm 鉴定 (Thermo {:.1}°C / Hyb {:.1}°C / GC+AT {:.1}°C)",
+                name, thermo_tm, hyb_tm, wallace_tm
+            );
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::Fold2D {
+            name,
+            seq,
+            partner_seq,
+        } => {
+            open_2d_fold_review(app, name, seq, partner_seq);
+        }
+        PrimerMenuAction::Complementarity {
+            name,
+            seq,
+            partner_seq,
+        } => {
+            app.oligo_tools.primer1 = seq.clone();
+            if let Some(p2) = partner_seq {
+                app.oligo_tools.primer2 = p2;
+            }
+            app.oligo_tools.tm_result = Some(calc_oligo_tm(&seq, &app.oligo_tools.tm_params));
+            let two = two_primer_complementarity(
+                &seq,
+                &app.oligo_tools.primer2,
+                app.prefs.free_energy_temp_c,
+            );
+            let dg = two.cont_dg;
+            app.oligo_tools.two_primer_res = Some(two);
+            if let Some(dna) = app.active_doc().and_then(|d| d.active_dna()) {
+                app.oligo_tools.dna_comp_hits =
+                    complementarity_with_dna(&seq, &dna, app.oligo_tools.dna_comp_min_len);
+            }
+            app.oligo_tools.sub_tab = OligoSubTab::Complementarity;
+            app.active_tab = WorkspaceTab::OligoTools;
+            let msg = format!(
+                "已载入 '{}' 进行双引物/模板互补分析 (连续 ΔG = {:.2} kcal/mol)",
+                name, dg
+            );
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::Mispriming { name, seq } => {
+            app.oligo_tools.primer1 = seq.clone();
+            app.oligo_tools.tm_result = Some(calc_oligo_tm(&seq, &app.oligo_tools.tm_params));
+            let active_dna = app.active_doc().and_then(|d| d.active_dna());
+            let msg = if let Some(dna) = &active_dna {
+                let hits =
+                    run_mispriming_analysis(&seq, dna, &app.oligo_tools.mispriming_params);
+                let n = hits.len();
+                app.oligo_tools.mispriming_hits = hits;
+                format!("已载入 '{}' 进行错配引发分析，命中 {} 个位点", name, n)
+            } else {
+                format!(
+                    "已载入 '{}' 进行错配引发分析（请先在「序列管理」打开模板 DNA）",
+                    name
+                )
+            };
+            app.oligo_tools.sub_tab = OligoSubTab::Mispriming;
+            app.active_tab = WorkspaceTab::OligoTools;
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::SetAsPrimer2 { name, seq } => {
+            app.oligo_tools.primer2 = seq;
+            let msg = format!("已将 '{}' 设为引物 2（用于双引物互补）", name);
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::SaveToPrimerDb {
+            name,
+            strand,
+            seq,
+            notes,
+        } => {
+            let set = app.db_store.active_set_mut();
+            let exists = set
+                .primers
+                .iter()
+                .any(|p| p.name == name && p.sequence.eq_ignore_ascii_case(&seq));
+            if !exists {
+                set.primers.push(DatabasePrimer {
+                    name: name.clone(),
+                    strand,
+                    seq_no: 0,
+                    sequence: seq,
+                    notes,
+                    purification: "Desalt".to_string(),
+                });
+                let _ = app.db_store.save();
+                let msg = format!("已将 '{}' 存入当前引物数据库", name);
+                app.ko_state.show_toast(msg.clone(), false);
+                app.set_status(msg, false);
+            } else {
+                let msg = format!("引物 '{}' 已存在于当前引物数据库中", name);
+                app.ko_state.show_toast(msg.clone(), false);
+                app.set_status(msg, false);
+            }
+        }
+        PrimerMenuAction::SaveToOligoDb { name, seq, notes } => {
+            let exists = app
+                .oligo_tools
+                .oligo_db
+                .records
+                .iter()
+                .any(|r| r.name == name && r.seq.eq_ignore_ascii_case(&seq));
+            if !exists {
+                app.oligo_tools.oligo_db.records.push(OligoRecord::new(
+                    name.clone(),
+                    "KO/Mut".to_string(),
+                    notes,
+                    seq,
+                ));
+            }
+            let msg = format!("已同步 '{}' 到引物分析库 (.ODB)", name);
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::AddToOrderForm { name, seq } => {
+            if !app
+                .order_form
+                .oligos
+                .iter()
+                .any(|o| o.name == name && o.sequence.eq_ignore_ascii_case(&seq))
+            {
+                app.order_form.oligos.push(OrderOligoRow {
+                    name: name.clone(),
+                    sequence: seq,
+                    purification: "Desalt".to_string(),
+                    scale: "25 nmol".to_string(),
+                });
+            }
+            app.show_order_form = true;
+            let msg = format!("已将 '{}' 加入合成订购单", name);
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::SendToWhiteboard {
+            name,
+            strand,
+            seq,
+            notes,
+        } => {
+            let y_off = app
+                .whiteboard
+                .doc
+                .cards
+                .iter()
+                .map(|c| c.y + c.height)
+                .fold(40.0_f32, f32::max);
+            let id = app.whiteboard.doc.alloc_card_id();
+            let mut card = WhiteboardCard::new(id.clone(), CardKind::Primer, name.clone(), 60.0, y_off + 30.0);
+            card.strand = Some(strand);
+            card.color_tag = if strand == PrimerStrand::Sense {
+                CardColor::Blue
+            } else {
+                CardColor::Purple
+            };
+            card.sequence = seq;
+            card.annotation = CardAnnotation {
+                purpose: notes.clone(),
+                annealing_temp: String::new(),
+                mutation_note: String::new(),
+            };
+            card.body = notes;
+            app.whiteboard.doc.cards.push(card);
+            app.whiteboard.doc.dirty = true;
+            app.whiteboard.selected_card_id = Some(id);
+            app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+            app.active_tab = WorkspaceTab::Whiteboard;
+            let msg = format!("已发送 '{}' 到白板画布 (.md)", name);
+            app.ko_state.show_toast(msg.clone(), false);
+            app.set_status(msg, false);
+        }
+        PrimerMenuAction::CopyText { text, toast } => {
+            ctx.copy_text(text);
+            app.ko_state.show_toast(toast, false);
+        }
+    }
+}
+
+fn export_ko_graph_to_whiteboard(app: &mut PrimerManApp, r: &DesignResult) {
+    let base_y = if app.whiteboard.doc.cards.is_empty() {
+        40.0_f32
+    } else {
+        app.whiteboard
+            .doc
+            .cards
+            .iter()
+            .map(|c| c.y + c.height)
+            .fold(40.0_f32, f32::max)
+            + 60.0
+    };
+
+    // Target summary card
+    let tgt_id = app.whiteboard.doc.alloc_card_id();
+    let mut tgt = WhiteboardCard::new(
+        tgt_id.clone(),
+        CardKind::Note,
+        format!("KO Target: {} ({})", r.gene, r.marker),
+        380.0,
+        base_y,
+    );
+    tgt.width = 460.0;
+    tgt.height = 185.0;
+    tgt.color_tag = CardColor::Green;
+    tgt.body = format!(
+        "Locus: {}:{}-{} ({}, {} bp)\nMarker: {}\nP1 (1F-2R): {} bp | P2 (3F-4R): {} bp | 5F-6R: {} bp\n7F-8R WT: {} bp | KO: {} bp (Δ = {:+} bp)",
+        r.seqid, r.start, r.end, r.strand, r.gene_len,
+        r.marker, r.p1_len, r.p2_len, r.p56_len, r.wt_len, r.ko_len, r.delta_len
+    );
+    app.whiteboard.doc.cards.push(tgt);
+
+    let layout: [(&str, f32, f32, CardColor, &str); 8] = [
+        ("1F", 20.0, base_y + 225.0, CardColor::Blue, "上游同源臂正向 (P1-F)"),
+        ("2R", 380.0, base_y + 225.0, CardColor::Blue, "上游同源臂反向+接头 (P1-R)"),
+        ("3F", 740.0, base_y + 225.0, CardColor::Green, "下游同源臂正向+接头 (P2-F)"),
+        ("4R", 1100.0, base_y + 225.0, CardColor::Green, "下游同源臂反向 (P2-R)"),
+        ("5F", 20.0, base_y + 490.0, CardColor::Amber, "基因内部缺失验证正向 (5F)"),
+        ("6R", 380.0, base_y + 490.0, CardColor::Amber, "基因内部缺失验证反向 (6R)"),
+        ("7F", 740.0, base_y + 490.0, CardColor::Purple, "外侧全长验证正向 (7F)"),
+        ("8R", 1100.0, base_y + 490.0, CardColor::Purple, "外侧全长验证反向 (8R)"),
+    ];
+
+    let mut slot_ids: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    for (slot, x, y, color, role) in layout {
+        if let Some(p) = r.primers.get(slot) {
+            let cid = app.whiteboard.doc.alloc_card_id();
+            let mut card = WhiteboardCard::new(
+                cid.clone(),
+                CardKind::Primer,
+                format!("{}_{}", r.gene, slot),
+                x,
+                y,
+            );
+            card.color_tag = color;
+            card.strand = Some(if p.forward {
+                PrimerStrand::Sense
+            } else {
+                PrimerStrand::AntiSense
+            });
+            card.sequence = p.full_seq().to_string();
+            card.annotation = CardAnnotation {
+                purpose: format!("{} [{}]", role, r.marker),
+                annealing_temp: format!("{:.1} °C", p.tm),
+                mutation_note: if let Some(ref t) = p.tail {
+                    format!("5' tail ({} nt): {}", t.len(), t)
+                } else {
+                    String::new()
+                },
+            };
+            card.body = format!(
+                "{} | Tm {:.1}°C | GC {:.1}% | hp {:.2} | hd {:.2} | {}:{}-{}",
+                slot, p.tm, p.gc, p.hp, p.hd, p.chrom, p.g_start, p.g_end
+            );
+            app.whiteboard.doc.cards.push(card);
+            slot_ids.insert(slot, cid);
+        }
+    }
+
+    let edge_specs = [
+        ("1F", "2R", format!("P1 {} bp (ΔG {:.1})", r.p1_len, r.het12)),
+        ("3F", "4R", format!("P2 {} bp (ΔG {:.1})", r.p2_len, r.het34)),
+        ("2R", "3F", format!("Marker {}", r.marker)),
+        ("5F", "6R", format!("内部验证 {} bp", r.p56_len)),
+        ("7F", "8R", format!("WT {} / KO {} bp", r.wt_len, r.ko_len)),
+    ];
+    for (a, b, label) in edge_specs {
+        if let (Some(fa), Some(fb)) = (slot_ids.get(a), slot_ids.get(b)) {
+            app.whiteboard.doc.add_edge(fa.clone(), fb.clone(), label);
+        }
+    }
+    for key in ["2R", "3F", "5F", "6R"] {
+        if let Some(cid) = slot_ids.get(key) {
+            app.whiteboard
+                .doc
+                .add_edge(tgt_id.clone(), cid.clone(), key.to_string());
+        }
+    }
+
+    // All Primers Table Card (copy-ready Markdown table)
+    let tbl_id = app.whiteboard.doc.alloc_card_id();
+    let mut tbl_card = WhiteboardCard::new(
+        tbl_id.clone(),
+        CardKind::Note,
+        format!("{} 所有引物表格 (1F-8R)", r.gene),
+        20.0,
+        base_y + 755.0,
+    );
+    tbl_card.width = 760.0;
+    tbl_card.height = 240.0;
+    tbl_card.color_tag = CardColor::Blue;
+    let mut tbl_lines = vec!["| 引物 | 完整序列 (5'->3') | 长度 | Tm (°C) | GC% |".to_string(), "|---|---|---:|---:|---:|".to_string()];
+    for slot in crate::ko::engine::PRIMER_ORDER {
+        if let Some(p) = r.primers.get(slot) {
+            tbl_lines.push(format!(
+                "| {}_{} | {} | {} | {:.1} | {:.1} |",
+                r.gene,
+                slot,
+                p.full_seq(),
+                p.full_seq().len(),
+                p.tm,
+                p.gc
+            ));
+        }
+    }
+    tbl_card.body = tbl_lines.join("\n");
+    app.whiteboard.doc.cards.push(tbl_card);
+
+    // Fragment Sizes Card
+    let frag_id = app.whiteboard.doc.alloc_card_id();
+    let mut frag_card = WhiteboardCard::new(
+        frag_id.clone(),
+        CardKind::Note,
+        format!("{} 预期片段大小 ({})", r.gene, r.marker),
+        800.0,
+        base_y + 755.0,
+    );
+    frag_card.width = 460.0;
+    frag_card.height = 240.0;
+    frag_card.color_tag = CardColor::Green;
+    frag_card.body = format!(
+        "- 上游同源臂 P1 (1F-2R): {} bp (二聚体 ΔG {:.2})\n- 下游同源臂 P2 (3F-4R): {} bp (二聚体 ΔG {:.2})\n- 基因内部验证 (5F-6R): {} bp (二聚体 ΔG {:.2})\n- 外侧验证 WT (7F-8R): {} bp\n- 外侧验证 KO (7F-8R): {} bp (WT/KO 差值 Δ = {:+} bp)\n- 筛选标记盒 {} 插入长度: {} bp (原基因 {} bp)",
+        r.p1_len, r.het12, r.p2_len, r.het34, r.p56_len, r.het56,
+        r.wt_len, r.ko_len, r.delta_len, r.marker, r.insert_len, r.gene_len
+    );
+    app.whiteboard.doc.cards.push(frag_card);
+
+    app.whiteboard.doc.dirty = true;
+    app.whiteboard.selected_card_id = Some(tgt_id);
+    app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+    app.active_tab = WorkspaceTab::Whiteboard;
+    let msg = format!("已将 {} 的敲除引物卡片连线图（含引物总表与片段大小卡片）导出到「白板 (.md)」", r.gene);
+    app.ko_state.show_toast(msg.clone(), false);
+    app.set_status(msg, false);
+}
+
+fn export_mut_graph_to_whiteboard(app: &mut PrimerManApp, res: &MutResult, item_idx: usize) {
+    let Some(it) = res.items.get(item_idx) else {
+        return;
+    };
+    let base_y = if app.whiteboard.doc.cards.is_empty() {
+        40.0_f32
+    } else {
+        app.whiteboard
+            .doc
+            .cards
+            .iter()
+            .map(|c| c.y + c.height)
+            .fold(40.0_f32, f32::max)
+            + 60.0
+    };
+
+    // Mutation & WT vs Mut DNA/Protein comparison note card
+    let site_id = app.whiteboard.doc.alloc_card_id();
+    let mut site_card = WhiteboardCard::new(
+        site_id.clone(),
+        CardKind::Note,
+        format!("Point Mutation: {} {}", res.gene, it.mut_tag),
+        380.0,
+        base_y,
+    );
+    site_card.width = 480.0;
+    site_card.height = 200.0;
+    site_card.color_tag = CardColor::Red;
+    let prop_note = it
+        .seq_comparison
+        .as_ref()
+        .map(|cmp| format!("性质变化：{} → {}", cmp.wt_prop, cmp.mut_prop))
+        .unwrap_or_default();
+    site_card.body = format!(
+        "Transcript: {} ({}:{}-{})\nDNA: {} (codon {}: {} → {})\nProtein: {} ({})\n{}\nOE-PCR: Left {} bp | Right {} bp | Full {} bp | Overlap {} bp",
+        res.tx,
+        res.chrom,
+        res.start,
+        res.end,
+        it.mut_tag,
+        it.aa.codon_pos,
+        it.aa.wt_codon,
+        it.aa.mut_codon,
+        it.aa.label,
+        it.aa.kind,
+        prop_note,
+        it.left_len.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+        it.right_len.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+        it.full_len.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+        it.pair.len,
+    );
+    app.whiteboard.doc.cards.push(site_card);
+
+    let mut f7_id = None;
+    if let Some(ref f7) = res.f7 {
+        let id = app.whiteboard.doc.alloc_card_id();
+        let mut c = WhiteboardCard::new(
+            id.clone(),
+            CardKind::Primer,
+            format!("{}_{}", res.gene, f7.name),
+            20.0,
+            base_y + 235.0,
+        );
+        c.color_tag = CardColor::Blue;
+        c.strand = Some(PrimerStrand::Sense);
+        c.sequence = f7.seq.clone();
+        c.annotation = CardAnnotation {
+            purpose: "OE-PCR 外侧上游引物 (7F)".to_string(),
+            annealing_temp: format!("{:.1} °C", f7.tm),
+            mutation_note: it.mut_tag.clone(),
+        };
+        c.body = format!("Outer 7F | Tm {:.1}°C", f7.tm);
+        app.whiteboard.doc.cards.push(c);
+        f7_id = Some(id);
+    }
+
+    let mr_id = app.whiteboard.doc.alloc_card_id();
+    let mut mr = WhiteboardCard::new(
+        mr_id.clone(),
+        CardKind::Primer,
+        format!("{}_{}", res.gene, it.name_r),
+        380.0,
+        base_y + 235.0,
+    );
+    mr.color_tag = CardColor::Amber;
+    mr.strand = Some(PrimerStrand::AntiSense);
+    mr.sequence = it.pair.seq_r.clone();
+    mr.annotation = CardAnnotation {
+        purpose: "OE-PCR 左半段突变反向引物 (Mut-R)".to_string(),
+        annealing_temp: it
+            .ta_left
+            .map(|v| format!("Ta {:.1} °C (WT Tm {:.1} °C)", v, it.pair.tm_wt_r))
+            .unwrap_or_else(|| format!("WT Tm {:.1} °C", it.pair.tm_wt_r)),
+        mutation_note: format!("{} ({})", it.mut_tag, it.aa.label),
+    };
+    mr.body = format!(
+        "Mut-R ({} nt) | Marked: {} | GC {:.1}%",
+        it.pair.len, it.pair.mark_r, it.pair.gc
+    );
+    app.whiteboard.doc.cards.push(mr);
+
+    let mf_id = app.whiteboard.doc.alloc_card_id();
+    let mut mf = WhiteboardCard::new(
+        mf_id.clone(),
+        CardKind::Primer,
+        format!("{}_{}", res.gene, it.name_f),
+        740.0,
+        base_y + 235.0,
+    );
+    mf.color_tag = CardColor::Green;
+    mf.strand = Some(PrimerStrand::Sense);
+    mf.sequence = it.pair.seq_f.clone();
+    mf.annotation = CardAnnotation {
+        purpose: "OE-PCR 右半段突变正向引物 (Mut-F)".to_string(),
+        annealing_temp: it
+            .ta_right
+            .map(|v| format!("Ta {:.1} °C (WT Tm {:.1} °C)", v, it.pair.tm_wt_f))
+            .unwrap_or_else(|| format!("WT Tm {:.1} °C", it.pair.tm_wt_f)),
+        mutation_note: format!("{} ({})", it.mut_tag, it.aa.label),
+    };
+    mf.body = format!(
+        "Mut-F ({} nt) | Marked: {} | GC {:.1}%",
+        it.pair.len, it.pair.mark_f, it.pair.gc
+    );
+    app.whiteboard.doc.cards.push(mf);
+
+    let mut r8_id = None;
+    if let Some(ref r8) = res.r8 {
+        let id = app.whiteboard.doc.alloc_card_id();
+        let mut c = WhiteboardCard::new(
+            id.clone(),
+            CardKind::Primer,
+            format!("{}_{}", res.gene, r8.name),
+            1100.0,
+            base_y + 235.0,
+        );
+        c.color_tag = CardColor::Purple;
+        c.strand = Some(PrimerStrand::AntiSense);
+        c.sequence = r8.seq.clone();
+        c.annotation = CardAnnotation {
+            purpose: "OE-PCR 外侧下游引物 (8R)".to_string(),
+            annealing_temp: format!("{:.1} °C", r8.tm),
+            mutation_note: it.mut_tag.clone(),
+        };
+        c.body = format!("Outer 8R | Tm {:.1}°C", r8.tm);
+        app.whiteboard.doc.cards.push(c);
+        r8_id = Some(id);
+    }
+
+    if !res.mut_cds_all.is_empty() {
+        let cds_id = app.whiteboard.doc.alloc_card_id();
+        let mut cds_card = WhiteboardCard::new(
+            cds_id.clone(),
+            CardKind::Sequence,
+            format!("{}_{}_Mut_CDS", res.gene, res.tx),
+            380.0,
+            base_y + 495.0,
+        );
+        cds_card.width = 480.0;
+        cds_card.color_tag = CardColor::Green;
+        cds_card.sequence = res.mut_cds_all.clone();
+        cds_card.body = format!(
+            "Mutated CDS ({} bp) | WT Protein: {} aa | Mut Protein: {} aa",
+            res.mut_cds_all.len(),
+            res.wt_protein.len(),
+            res.mut_protein_all.len()
+        );
+        app.whiteboard.doc.cards.push(cds_card);
+        app.whiteboard
+            .doc
+            .add_edge(site_id.clone(), cds_id, "Mut CDS".to_string());
+    }
+
+    if let Some(ref fid) = f7_id {
+        let lbl = it
+            .left_len
+            .map(|v| format!("左半段 {} bp", v))
+            .unwrap_or_else(|| "左半段".to_string());
+        app.whiteboard.doc.add_edge(fid.clone(), mr_id.clone(), lbl);
+    }
+    app.whiteboard.doc.add_edge(
+        mr_id.clone(),
+        mf_id.clone(),
+        format!("重叠 {} bp (Tm {:.1}°C)", it.pair.len, it.pair.tm_full),
+    );
+    if let Some(ref rid) = r8_id {
+        let lbl = it
+            .right_len
+            .map(|v| format!("右半段 {} bp", v))
+            .unwrap_or_else(|| "右半段".to_string());
+        app.whiteboard.doc.add_edge(mf_id.clone(), rid.clone(), lbl);
+    }
+    if let (Some(fid), Some(rid)) = (f7_id, r8_id) {
+        let lbl = it
+            .full_len
+            .map(|v| format!("OE-PCR 全长 {} bp", v))
+            .unwrap_or_else(|| "OE-PCR 全长".to_string());
+        app.whiteboard.doc.add_edge(fid, rid, lbl);
+    }
+    app.whiteboard
+        .doc
+        .add_edge(site_id.clone(), mr_id, "Mut-R".to_string());
+    app.whiteboard
+        .doc
+        .add_edge(site_id.clone(), mf_id, "Mut-F".to_string());
+
+    app.whiteboard.doc.dirty = true;
+    app.whiteboard.selected_card_id = Some(site_id);
+    app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+    app.active_tab = WorkspaceTab::Whiteboard;
+    let msg = format!(
+        "已将 {} ({}) 的点突变引物连线图导出到「白板 (.md)」",
+        res.gene, it.mut_tag
+    );
+    app.ko_state.show_toast(msg.clone(), false);
+    app.set_status(msg, false);
+}
+
 pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
     let dark = app.prefs.dark_mode;
     egui::ScrollArea::vertical()
@@ -986,11 +1778,15 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
         .show(ui, |ui| {
             draw_genome_bar(app, ctx, ui);
             let samples = app.ko_state.sample_genes();
-            let warn = app.ko_state.meta.warn.clone();
-            let actions = app
-                .ko_state
-                .ko_tab
-                .render(ctx, ui, &app.ko_state.markers, &samples, &warn, dark);
+            let db_primers = build_db_primer_options(app);
+            let actions = app.ko_state.ko_tab.render(
+                ctx,
+                ui,
+                &app.ko_state.markers,
+                &samples,
+                &db_primers,
+                dark,
+            );
 
             for action in actions {
                 match action {
@@ -1099,15 +1895,104 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                         Ok(seq) => push_seq_to_manager(app, name, desc, seq),
                         Err(e) => app.ko_state.show_toast(e, true),
                     },
-                    KoAction::FoldReview {
-                        name,
-                        seq,
-                        partner_seq,
-                    } => {
-                        open_2d_fold_review(app, name, seq, partner_seq);
-                    }
                     KoAction::ZoomSvg { title, texture } => {
                         app.ko_state.zoom_modal = Some(ZoomModalState { title, texture });
+                    }
+                    KoAction::SelectCandidate {
+                        gene_idx,
+                        slot,
+                        cand_idx,
+                    } => {
+                        let thermo = app.ko_state.thermo.clone();
+                        let cfg = app.ko_state.cfg.clone();
+                        let mut updated_outcome = None;
+                        let mut toast_msg = None;
+                        if let Some(card) = app.ko_state.ko_tab.cards.get_mut(gene_idx) {
+                            if let DesignOutcome::Ok(ref mut r) = card.outcome {
+                                if let Some(chosen) = r
+                                    .candidates
+                                    .get(&slot)
+                                    .and_then(|list| list.get(cand_idx))
+                                    .cloned()
+                                {
+                                    let tm_val = chosen.tm;
+                                    r.select_primer_slot(&slot, chosen, &thermo, &cfg);
+                                    toast_msg = Some(format!(
+                                        "已切换 {} 槽位 {} → 候选 #{} (Tm {:.1}°C)，产物与二聚体已重算",
+                                        r.gene,
+                                        slot,
+                                        cand_idx + 1,
+                                        tm_val
+                                    ));
+                                    card.refresh_from_outcome();
+                                    updated_outcome = Some(card.outcome.clone());
+                                }
+                            }
+                        }
+                        if let Some(out) = updated_outcome {
+                            if let Some(ref mut list) = app.ko_state.last_ko {
+                                if let Some(entry) = list.get_mut(gene_idx) {
+                                    *entry = out;
+                                }
+                            }
+                        }
+                        if let Some(msg) = toast_msg {
+                            app.ko_state.show_toast(msg.clone(), false);
+                            app.set_status(msg, false);
+                        }
+                    }
+                    KoAction::SelectDbPrimer {
+                        gene_idx,
+                        slot,
+                        db_name,
+                        db_seq,
+                    } => {
+                        let thermo = app.ko_state.thermo.clone();
+                        let cfg = app.ko_state.cfg.clone();
+                        let mut updated_outcome = None;
+                        let mut toast_msg = None;
+                        if let Some(card) = app.ko_state.ko_tab.cards.get_mut(gene_idx) {
+                            if let DesignOutcome::Ok(ref mut r) = card.outcome {
+                                let chosen =
+                                    primer_from_db_entry(&slot, &db_name, &db_seq, &thermo, r);
+                                let tm_val = chosen.tm;
+                                r.select_primer_slot(&slot, chosen, &thermo, &cfg);
+                                toast_msg = Some(format!(
+                                    "已从引物库替换 {} 槽位 {} ← {} (Tm {:.1}°C)",
+                                    r.gene, slot, db_name, tm_val
+                                ));
+                                card.refresh_from_outcome();
+                                updated_outcome = Some(card.outcome.clone());
+                            }
+                        }
+                        if let Some(out) = updated_outcome {
+                            if let Some(ref mut list) = app.ko_state.last_ko {
+                                if let Some(entry) = list.get_mut(gene_idx) {
+                                    *entry = out;
+                                }
+                            }
+                        }
+                        if let Some(msg) = toast_msg {
+                            app.ko_state.show_toast(msg.clone(), false);
+                            app.set_status(msg, false);
+                        }
+                    }
+                    KoAction::PrimerMenu(menu_act) => {
+                        handle_primer_menu_action(app, ctx, menu_act);
+                    }
+                    KoAction::ExportGraphToWhiteboard { gene_idx } => {
+                        let res_clone = app
+                            .ko_state
+                            .ko_tab
+                            .cards
+                            .get(gene_idx)
+                            .and_then(|c| match &c.outcome {
+                                DesignOutcome::Ok(r) => Some(r.clone()),
+                                _ => None,
+                            });
+                        if let Some(r) = res_clone {
+                            export_ko_graph_to_whiteboard(app, &r);
+                        }
                     }
                 }
             }
@@ -1124,14 +2009,54 @@ pub fn draw_mutation_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
             draw_genome_bar(app, ctx, ui);
             let samples = app.ko_state.sample_genes();
             let first_sample = samples.first().map(|s| s.as_str());
-            let actions = app.ko_state.mut_tab.render(ctx, ui, first_sample, dark);
+            let db_primers = build_db_primer_options(app);
+            let actions = app
+                .ko_state
+                .mut_tab
+                .render(ctx, ui, first_sample, &db_primers, dark);
 
             for action in actions {
                 match action {
                     MutAction::LoadTx(gid) => app.ko_state.spawn_load_mut_tx(ctx, gid),
+                    MutAction::LoadTranscriptPreview { id, tx } => {
+                        app.ko_state.spawn_load_mut_preview(ctx, id, tx);
+                    }
+                    MutAction::LoadActiveSeqAsTranscript => {
+                        if let Some(doc) = app.active_doc() {
+                            let name = doc.name.clone();
+                            let raw_seq = doc
+                                .translated_dna
+                                .clone()
+                                .unwrap_or_else(|| doc.original_seq.clone());
+                            match app.ko_state.mut_tab.load_custom_cds_preview(name, &raw_seq) {
+                                Ok(msg) => {
+                                    app.ko_state.mut_tab.status = msg.clone();
+                                    app.ko_state.show_toast(msg, false);
+                                }
+                                Err(err) => {
+                                    app.ko_state.mut_tab.status = err.clone();
+                                    app.ko_state.show_toast(err, true);
+                                }
+                            }
+                        } else {
+                            let msg = "当前「序列管理」中没有打开的 DNA 序列，请先打开或直接粘贴 CDS 序列".to_string();
+                            app.ko_state.mut_tab.status = msg.clone();
+                            app.ko_state.show_toast(msg, true);
+                        }
+                    }
                     MutAction::RunMutate { gid, muts, tx } => {
                         let prefs = app.prefs.clone();
                         app.ko_state.spawn_mutate(ctx, gid, muts, tx, prefs);
+                    }
+                    MutAction::RunMutateCustomCds {
+                        name,
+                        tx,
+                        cds,
+                        muts,
+                    } => {
+                        let prefs = app.prefs.clone();
+                        app.ko_state
+                            .spawn_mutate_custom_cds(ctx, name, tx, cds, muts, prefs);
                     }
                     MutAction::ExportXlsx => {
                         if let Some(res) = &app.ko_state.last_mut {
@@ -1212,6 +2137,9 @@ pub fn draw_mutation_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                         Ok(seq) => push_seq_to_manager(app, name, desc, seq),
                         Err(e) => app.ko_state.show_toast(e, true),
                     },
+                    MutAction::SendMutCdsToManager { name, seq, desc } => {
+                        push_seq_to_manager(app, name, desc, seq);
+                    }
                     MutAction::SendGenomicToManager {
                         name,
                         chrom,
@@ -1223,15 +2151,71 @@ pub fn draw_mutation_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                         Ok(seq) => push_seq_to_manager(app, name, desc, seq),
                         Err(e) => app.ko_state.show_toast(e, true),
                     },
-                    MutAction::FoldReview {
-                        name,
-                        seq,
-                        partner_seq,
-                    } => {
-                        open_2d_fold_review(app, name, seq, partner_seq);
-                    }
                     MutAction::ZoomSvg { title, texture } => {
                         app.ko_state.zoom_modal = Some(ZoomModalState { title, texture });
+                    }
+                    MutAction::SelectCandidatePair { item_idx, cand_idx } => {
+                        let mut updated = None;
+                        let mut msg = None;
+                        if let Some(ref mut card) = app.ko_state.mut_tab.card {
+                            card.result.select_candidate_pair(item_idx, cand_idx);
+                            card.refresh_svg_texture();
+                            if let Some(it) = card.result.items.get(item_idx) {
+                                msg = Some(format!(
+                                    "已切换 {} 重叠引物对 → 候选 #{} ({} nt, 全长 Tm {:.1}°C)",
+                                    it.mut_tag,
+                                    cand_idx + 1,
+                                    it.pair.len,
+                                    it.pair.tm_full
+                                ));
+                            }
+                            updated = Some(card.result.clone());
+                        }
+                        if let Some(res) = updated {
+                            app.ko_state.last_mut = Some(res);
+                        }
+                        if let Some(m) = msg {
+                            app.ko_state.show_toast(m.clone(), false);
+                            app.set_status(m, false);
+                        }
+                    }
+                    MutAction::SelectDbOuter {
+                        is_7f,
+                        name,
+                        seq,
+                        tm,
+                    } => {
+                        let slot_lbl = if is_7f { "7F" } else { "8R" };
+                        let mut updated = None;
+                        if let Some(ref mut card) = app.ko_state.mut_tab.card {
+                            card.result
+                                .set_custom_outer_primer(is_7f, name.clone(), seq, tm);
+                            card.refresh_svg_texture();
+                            updated = Some(card.result.clone());
+                        }
+                        if let Some(res) = updated {
+                            app.ko_state.last_mut = Some(res);
+                        }
+                        let msg = format!(
+                            "已从引物库替换外侧引物 {} ← {} (Tm {:.1}°C)，Ta/ΔTm 已重算",
+                            slot_lbl, name, tm
+                        );
+                        app.ko_state.show_toast(msg.clone(), false);
+                        app.set_status(msg, false);
+                    }
+                    MutAction::PrimerMenu(menu_act) => {
+                        handle_primer_menu_action(app, ctx, menu_act);
+                    }
+                    MutAction::ExportGraphToWhiteboard { item_idx } => {
+                        let res_clone = app
+                            .ko_state
+                            .mut_tab
+                            .card
+                            .as_ref()
+                            .map(|c| c.result.clone());
+                        if let Some(res) = res_clone {
+                            export_mut_graph_to_whiteboard(app, &res, item_idx);
+                        }
                     }
                 }
             }
