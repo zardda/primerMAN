@@ -2013,3 +2013,350 @@ pub fn pick_annealing_core(
     }
     template_5to3[..best_len].to_string()
 }
+
+// ===========================================================================
+// 6. Dual Restriction-Site Insertion + Map Update + Two Junction Homology-Arm Primer Pairs
+// ===========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JunctionHomologyPrimer {
+    pub name: String,
+    pub role: String,
+    pub junction: String,
+    pub strand: crate::model::primer::PrimerStrand,
+    pub homology_arm_5p: String,
+    pub anneal_core_3p: String,
+    pub full_seq: String,
+    pub homology_len: usize,
+    pub anneal_len: usize,
+    pub anneal_tm_c: f64,
+    pub full_tm_c: f64,
+    pub gc_percent: f64,
+    pub hairpin_dg: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DualSiteInsertPair {
+    pub pair_label: String,
+    pub amplicon_len: usize,
+    pub fwd: JunctionHomologyPrimer,
+    pub rev: JunctionHomologyPrimer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DualSiteInsertionResult {
+    pub recombinant_plasmid: PlasmidDoc,
+    pub site1_enzyme: String,
+    pub site1_pos_1based: usize,
+    pub site2_enzyme: String,
+    pub site2_pos_1based: usize,
+    pub removed_vector_len: usize,
+    pub retained_backbone_len: usize,
+    pub insert_len: usize,
+    pub insert_start_1based: usize,
+    pub insert_end_1based: usize,
+    pub left_junction_seq: String,
+    pub right_junction_seq: String,
+    pub insert_pair: DualSiteInsertPair,
+    pub warnings: Vec<String>,
+}
+
+fn make_junction_primer(
+    name: String,
+    role: String,
+    junction: String,
+    strand: crate::model::primer::PrimerStrand,
+    homology_arm_5p: String,
+    anneal_core_3p: String,
+    prefs: &Preferences,
+) -> JunctionHomologyPrimer {
+    let full_seq = format!("{}{}", homology_arm_5p, anneal_core_3p);
+    let am = compute_live_metrics(&anneal_core_3p, prefs);
+    let fm = compute_live_metrics(&full_seq, prefs);
+    let fold = fold_dna_mfe_zuker(&full_seq);
+    let gc = gc_percent(&full_seq);
+    JunctionHomologyPrimer {
+        name,
+        role,
+        junction,
+        strand,
+        homology_len: homology_arm_5p.len(),
+        anneal_len: anneal_core_3p.len(),
+        homology_arm_5p,
+        anneal_core_3p,
+        full_seq,
+        anneal_tm_c: am.tm_santalucia.unwrap_or(am.tm_breslauer),
+        full_tm_c: fm.tm_santalucia.unwrap_or(fm.tm_breslauer),
+        gc_percent: gc,
+        hairpin_dg: fold.min_dg_kcal,
+    }
+}
+
+/// Insert (or replace the arc between) two restriction cut sites on a circular or linear plasmid,
+/// immediately updating the recombinant sequence and remapping features, and generating TWO pairs
+/// of homology-arm primers spanning both left and right junctions:
+/// - Pair 1 (`insert_pair`): `Insert-F` / `Insert-R` (anneal on insert, 5' tails homologous to vector ends)
+/// - Pair 2 (`vector_pair`): `Vector-F` / `Vector-R` (anneal on vector backbone, 5' tails homologous to insert ends)
+#[allow(clippy::too_many_arguments)]
+pub fn insert_between_restriction_sites(
+    vector: &PlasmidDoc,
+    site1_enzyme: &str,
+    site1_cut_top0: usize,
+    site2_enzyme: &str,
+    site2_cut_top0: usize,
+    replace_shorter_arc: bool,
+    insert_name: &str,
+    insert_seq_raw: &str,
+    insert_revcomp: bool,
+    insert_kind: FeatureKind,
+    homology_arm_len: usize,
+    target_anneal_tm_c: f64,
+    prefs: &Preferences,
+) -> Result<DualSiteInsertionResult, String> {
+    let n = vector.len();
+    if n < 40 {
+        return Err("Vector plasmid sequence must be at least 40 bp.".to_string());
+    }
+    let a = site1_cut_top0 % n;
+    let b = site2_cut_top0 % n;
+    if a == b {
+        return Err("Please select two distinct restriction cut positions.".to_string());
+    }
+    let mut insert_seq = sanitize_dna(insert_seq_raw);
+    if insert_revcomp {
+        insert_seq = reverse_complement(&insert_seq);
+    }
+    if insert_seq.len() < 20 {
+        return Err("Insert sequence must contain at least 20 valid DNA bases (A/C/G/T).".to_string());
+    }
+
+    let clean_insert_name = {
+        let trimmed = insert_name.trim();
+        if trimmed.is_empty() {
+            "Insert".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    // Determine excised arc (start, end) and flanking enzyme labels
+    let (excise_start, excise_end, left_enz, right_enz) = if vector.topology == Topology::Circular {
+        let len_ab = (b + n - a) % n;
+        let len_ba = n - len_ab;
+        if (replace_shorter_arc && len_ab <= len_ba) || (!replace_shorter_arc && len_ab > len_ba) {
+            (a, b, site1_enzyme.to_string(), site2_enzyme.to_string())
+        } else {
+            (b, a, site2_enzyme.to_string(), site1_enzyme.to_string())
+        }
+    } else if a < b {
+        (a, b, site1_enzyme.to_string(), site2_enzyme.to_string())
+    } else {
+        (b, a, site2_enzyme.to_string(), site1_enzyme.to_string())
+    };
+
+    let (removed_vector_len, backbone_seq, left_vec_str, right_vec_str) =
+        if vector.topology == Topology::Circular {
+            let rem = (excise_end + n - excise_start) % n;
+            let bb = vector.slice_circular_0based(excise_end, excise_start);
+            (rem, bb, String::new(), String::new())
+        } else {
+            let lv = vector.sequence[..excise_start].to_string();
+            let rv = vector.sequence[excise_end..].to_string();
+            let bb = format!("{}{}", rv, lv);
+            (excise_end - excise_start, bb, lv, rv)
+        };
+
+    if backbone_seq.len() < 20 {
+        return Err(format!(
+            "Retained vector backbone ({} bp) is too short (minimum 20 bp). Try switching which arc to replace.",
+            backbone_seq.len()
+        ));
+    }
+
+    // Build recombinant sequence and remap retained features
+    let (recombinant_seq, insert_start_1based, insert_end_1based, mut remapped_feats) =
+        if vector.topology == Topology::Linear {
+            let rec_seq = format!("{}{}{}", left_vec_str, insert_seq, right_vec_str);
+            let mut feats = vector.remap_features_in_slice(0, excise_start, 0, rec_seq.len(), false);
+            feats.extend(vector.remap_features_in_slice(
+                excise_end,
+                right_vec_str.len(),
+                excise_start + insert_seq.len(),
+                rec_seq.len(),
+                false,
+            ));
+            (
+                rec_seq,
+                excise_start + 1,
+                excise_start + insert_seq.len(),
+                feats,
+            )
+        } else if excise_start < excise_end {
+            let lv = &vector.sequence[..excise_start];
+            let rv = &vector.sequence[excise_end..];
+            let rec_seq = format!("{}{}{}", lv, insert_seq, rv);
+            let feats = vector.remap_features_in_slice(
+                excise_end,
+                backbone_seq.len(),
+                excise_start + insert_seq.len(),
+                rec_seq.len(),
+                false,
+            );
+            (
+                rec_seq,
+                excise_start + 1,
+                excise_start + insert_seq.len(),
+                feats,
+            )
+        } else {
+            // Circular excision wraps across position len -> 1
+            let rec_seq = format!("{}{}", insert_seq, backbone_seq);
+            let feats = vector.remap_features_in_slice(
+                excise_end,
+                backbone_seq.len(),
+                insert_seq.len(),
+                rec_seq.len(),
+                false,
+            );
+            (rec_seq, 1, insert_seq.len(), feats)
+        };
+
+    let mut ins_feat = PlasmidFeature::new(
+        "feat_new",
+        clean_insert_name.clone(),
+        insert_kind,
+        insert_start_1based,
+        insert_end_1based,
+        if insert_revcomp {
+            FeatureStrand::Reverse
+        } else {
+            FeatureStrand::Forward
+        },
+    );
+    ins_feat.note = format!(
+        "Inserted between {} ({} bp) and {} ({} bp){}",
+        left_enz,
+        excise_start + 1,
+        right_enz,
+        excise_end + 1,
+        if insert_revcomp { " [revcomp]" } else { "" }
+    );
+    remapped_feats.push(ins_feat);
+
+    for (i, f) in remapped_feats.iter_mut().enumerate() {
+        f.id = format!("feat_{}", i + 1);
+    }
+
+    let safe_ins_slug: String = clean_insert_name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let mut rec_doc = PlasmidDoc::new(
+        format!("{}_{}", vector.name, safe_ins_slug),
+        recombinant_seq,
+        vector.topology,
+    );
+    rec_doc.description = format!(
+        "Dual-site insertion of {} ({} bp) between {} ({} bp) and {} ({} bp) into {}",
+        clean_insert_name,
+        insert_seq.len(),
+        left_enz,
+        excise_start + 1,
+        right_enz,
+        excise_end + 1,
+        vector.name
+    );
+    rec_doc.features = remapped_feats;
+    rec_doc.sort_features();
+    rec_doc.dirty = true;
+
+    // Generate two pairs of homology-arm junction primers
+    let arm = homology_arm_len.clamp(15, 35);
+    let mut warnings = Vec::new();
+
+    let (vec_left_arm, vec_right_arm) = if vector.topology == Topology::Circular {
+        let la = backbone_seq[backbone_seq.len().saturating_sub(arm)..].to_string();
+        let ra = backbone_seq[..arm.min(backbone_seq.len())].to_string();
+        (la, ra)
+    } else {
+        if left_vec_str.len() < arm {
+            warnings.push(format!(
+                "Linear vector left flank ({} bp) is shorter than homology arm ({} bp).",
+                left_vec_str.len(),
+                arm
+            ));
+        }
+        if right_vec_str.len() < arm {
+            warnings.push(format!(
+                "Linear vector right flank ({} bp) is shorter than homology arm ({} bp).",
+                right_vec_str.len(),
+                arm
+            ));
+        }
+        let la = left_vec_str[left_vec_str.len().saturating_sub(arm)..].to_string();
+        let ra = right_vec_str[..arm.min(right_vec_str.len())].to_string();
+        (la, ra)
+    };
+
+    let ins_left_arm = insert_seq[..arm.min(insert_seq.len())].to_string();
+    let ins_right_arm = insert_seq[insert_seq.len().saturating_sub(arm)..].to_string();
+
+    // Junction homology-arm primers for amplifying Insert with Vector flanking homology arms
+    let ins_f_core = pick_annealing_core(&insert_seq, target_anneal_tm_c, 18, 30, prefs);
+    let ins_r_core =
+        pick_annealing_core(&reverse_complement(&insert_seq), target_anneal_tm_c, 18, 30, prefs);
+    let ins_f = make_junction_primer(
+        format!("{}_Ins_F", safe_ins_slug),
+        "Insert-F (左连接处 · 带载体上游同源臂)".to_string(),
+        format!("Left ({} @ {} bp)", left_enz, excise_start + 1),
+        crate::model::primer::PrimerStrand::Sense,
+        vec_left_arm.clone(),
+        ins_f_core,
+        prefs,
+    );
+    let ins_r = make_junction_primer(
+        format!("{}_Ins_R", safe_ins_slug),
+        "Insert-R (右连接处 · 带载体下游同源臂)".to_string(),
+        format!("Right ({} @ {} bp)", right_enz, excise_end + 1),
+        crate::model::primer::PrimerStrand::AntiSense,
+        reverse_complement(&vec_right_arm),
+        ins_r_core,
+        prefs,
+    );
+
+    for p in [&ins_f, &ins_r] {
+        if p.hairpin_dg < -5.0 {
+            warnings.push(format!(
+                "Primer {} has notable hairpin ΔG = {:.2} kcal/mol.",
+                p.name, p.hairpin_dg
+            ));
+        }
+    }
+
+    let left_junction_seq = format!("{} | {}", vec_left_arm, ins_left_arm);
+    let right_junction_seq = format!("{} | {}", ins_right_arm, vec_right_arm);
+
+    let insert_pair = DualSiteInsertPair {
+        pair_label: format!("连接处同源臂引物对 ({}_Ins_F / R)", safe_ins_slug),
+        amplicon_len: vec_left_arm.len() + insert_seq.len() + vec_right_arm.len(),
+        fwd: ins_f,
+        rev: ins_r,
+    };
+
+    Ok(DualSiteInsertionResult {
+        recombinant_plasmid: rec_doc,
+        site1_enzyme: left_enz,
+        site1_pos_1based: excise_start + 1,
+        site2_enzyme: right_enz,
+        site2_pos_1based: excise_end + 1,
+        removed_vector_len,
+        retained_backbone_len: backbone_seq.len(),
+        insert_len: insert_seq.len(),
+        insert_start_1based,
+        insert_end_1based,
+        left_junction_seq,
+        right_junction_seq,
+        insert_pair,
+        warnings,
+    })
+}

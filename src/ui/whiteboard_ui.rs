@@ -13,8 +13,9 @@ use crate::model::md_note::{
 use crate::model::primer::PrimerStrand;
 use crate::model::sequence::SequenceDocument;
 use crate::model::whiteboard::{
-    compute_live_metrics, replace_char_range, slice_char_range, transform_dna_fragment, CardColor,
-    CardKind, LiveOligoMetrics, SeqTransformOp, WhiteboardCard, WhiteboardDoc,
+    compute_live_metrics, replace_char_range, search_dna_subsequence, search_markdown_dna_blocks,
+    search_whiteboard_cards, slice_char_range, transform_dna_fragment, CardColor, CardKind,
+    LiveOligoMetrics, SeqSearchHit, SeqTransformOp, WhiteboardCard, WhiteboardDoc,
 };
 use crate::ui::app::{EditPrimerState, PrimerManApp, WorkspaceTab};
 use crate::ui::oligo_ui::OligoSubTab;
@@ -81,6 +82,11 @@ pub struct WhiteboardState {
     pub show_inspector: bool,
     pub show_raw_md_window: bool,
     pub raw_md_buffer: String,
+    // Sequence search across cards and Markdown DNA blocks
+    pub seq_search_query: String,
+    pub seq_search_max_mm: usize,
+    pub seq_search_rc: bool,
+    pub seq_search_dim_nonmatches: bool,
     // Remember last non-empty text selection inside the inspector so button clicks keep the selection
     last_sel_card_id: Option<String>,
     last_sel_field: ActiveTextField,
@@ -115,6 +121,10 @@ impl Default for WhiteboardState {
             show_inspector: true,
             show_raw_md_window: false,
             raw_md_buffer: String::new(),
+            seq_search_query: String::new(),
+            seq_search_max_mm: 0,
+            seq_search_rc: true,
+            seq_search_dim_nonmatches: false,
             last_sel_card_id: None,
             last_sel_field: ActiveTextField::Sequence,
             last_sel_range: None,
@@ -642,6 +652,26 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
 
             ui.separator();
 
+            // Sequence search bar across all cards for screening
+            let total_avail_for_pan = ui.available_size();
+            let est_inspector_w = if app.whiteboard.show_inspector && total_avail_for_pan.x > 680.0 {
+                380.0_f32
+            } else if app.whiteboard.show_inspector {
+                (total_avail_for_pan.x * 0.42).max(260.0)
+            } else {
+                0.0
+            };
+            let est_canvas_w = (total_avail_for_pan.x - est_inspector_w - if est_inspector_w > 0.0 { 10.0 } else { 0.0 }).max(240.0);
+            let est_canvas_h = (total_avail_for_pan.y - 36.0).max(320.0);
+            draw_canvas_seq_search_bar(
+                &mut app.whiteboard,
+                ui,
+                egui::vec2(est_canvas_w, est_canvas_h),
+                zh,
+            );
+
+            ui.separator();
+
             // -----------------------------------------------------------------------
             // Split Canvas (Left/Center) + Inspector (Right)
             // -----------------------------------------------------------------------
@@ -667,6 +697,7 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
                     egui::vec2(canvas_w, canvas_h),
                     dark,
                     zh,
+                    &mut actions,
                 );
 
                 // Right: Selected Card Inspector & Quick Actions
@@ -708,6 +739,37 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
 // Native egui::Painter Canvas Renderer & Interaction
 // ---------------------------------------------------------------------------
 
+fn maybe_trigger_auto_pcr_summary(
+    wb: &mut WhiteboardState,
+    from_id: &str,
+    to_id: &str,
+    prefs: &crate::model::preferences::Preferences,
+    actions: &mut Vec<WhiteboardAction>,
+) {
+    let from_kind = wb.doc.card_by_id(from_id).map(|c| c.kind);
+    let to_kind = wb.doc.card_by_id(to_id).map(|c| c.kind);
+    let seq_id = match (from_kind, to_kind) {
+        (Some(CardKind::Sequence), Some(CardKind::Primer)) => Some(from_id.to_string()),
+        (Some(CardKind::Primer), Some(CardKind::Sequence)) => Some(to_id.to_string()),
+        _ => None,
+    };
+    if let Some(sid) = seq_id {
+        if let Some(sum) = wb.doc.sync_pcr_summary_for_sequence(&sid, prefs) {
+            let msg = match sum.product_len {
+                Some(plen) => format!(
+                    "已自动生成/更新 PCR 总结卡片：产物 {} bp · 推荐退火温度 Ta {:.1} °C",
+                    plen, sum.ta_recommended_c
+                ),
+                None => format!(
+                    "已自动生成/更新 PCR 总结卡片：推荐退火温度 Ta {:.1} °C（未匹配到相对链有效扩增区）",
+                    sum.ta_recommended_c
+                ),
+            };
+            actions.push(WhiteboardAction::Status(msg, false));
+        }
+    }
+}
+
 fn draw_canvas(
     wb: &mut WhiteboardState,
     prefs: &crate::model::preferences::Preferences,
@@ -715,6 +777,7 @@ fn draw_canvas(
     size: egui::Vec2,
     dark: bool,
     zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
 ) {
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let origin = rect.min;
@@ -787,7 +850,9 @@ fn draw_canvas(
                     if let Some(src_id) = wb.connect_source_id.take() {
                         if src_id != clicked_id {
                             let lbl = wb.new_edge_label.clone();
-                            wb.doc.add_edge(src_id, clicked_id.clone(), lbl);
+                            if wb.doc.add_edge(src_id.clone(), clicked_id.clone(), lbl) {
+                                maybe_trigger_auto_pcr_summary(wb, &src_id, &clicked_id, prefs, actions);
+                            }
                         }
                     } else {
                         wb.connect_source_id = Some(clicked_id.clone());
@@ -883,7 +948,9 @@ fn draw_canvas(
                     if let Some((idx, _, _)) = hit_card(pos, &wb.doc.cards) {
                         let to_id = wb.doc.cards[idx].id.clone();
                         let lbl = wb.new_edge_label.clone();
-                        wb.doc.add_edge(from_id, to_id, lbl);
+                        if wb.doc.add_edge(from_id.clone(), to_id.clone(), lbl) {
+                            maybe_trigger_auto_pcr_summary(wb, &from_id, &to_id, prefs, actions);
+                        }
                     }
                 }
             }
@@ -1037,7 +1104,18 @@ fn draw_canvas(
         }
     }
 
-    // Draw Cards
+    // Draw Cards (with optional sequence-search match highlight / dim)
+    let search_q = sanitize_dna(&wb.seq_search_query);
+    let search_matches: std::collections::HashMap<String, Vec<SeqSearchHit>> = if !search_q.is_empty() {
+        search_whiteboard_cards(&wb.doc, &search_q, wb.seq_search_max_mm, wb.seq_search_rc)
+            .into_iter()
+            .map(|m| (m.card_id, m.hits))
+            .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
+    let search_active = !search_q.is_empty();
+
     for card in &wb.doc.cards {
         let card_rect = egui::Rect::from_min_size(
             world_to_screen(card.x, card.y, pan, zoom),
@@ -1047,6 +1125,16 @@ fn draw_canvas(
             continue;
         }
         let is_selected = wb.selected_card_id.as_deref() == Some(card.id.as_str());
+        let card_hits: &[SeqSearchHit] = search_matches
+            .get(&card.id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let hit_cnt = if card_hits.is_empty() {
+            None
+        } else {
+            Some(card_hits.len())
+        };
+        let dimmed = search_active && wb.seq_search_dim_nonmatches && hit_cnt.is_none();
         draw_card_on_canvas(
             &painter,
             card,
@@ -1055,7 +1143,39 @@ fn draw_canvas(
             is_selected,
             dark,
             prefs,
+            card_hits,
         );
+        if let Some(cnt) = hit_cnt {
+            let hl_col = egui::Color32::from_rgb(245, 158, 11);
+            let r_rad = (8.0 * zoom).clamp(4.0, 12.0);
+            painter.rect_stroke(
+                card_rect.expand(2.5),
+                r_rad,
+                egui::Stroke::new(3.0_f32, hl_col),
+                egui::StrokeKind::Outside,
+            );
+            let badge = format!("🔍 {}", cnt);
+            let b_rect = egui::Rect::from_min_size(
+                egui::pos2(card_rect.right() - 52.0 * zoom.clamp(0.7, 1.2), card_rect.top() - 10.0),
+                egui::vec2(48.0 * zoom.clamp(0.7, 1.2), 18.0),
+            );
+            painter.rect_filled(b_rect, egui::CornerRadius::same(9), hl_col);
+            painter.text(
+                b_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                badge,
+                egui::FontId::proportional(10.5),
+                egui::Color32::from_rgb(24, 24, 27),
+            );
+        } else if dimmed {
+            let overlay = if dark {
+                egui::Color32::from_rgba_unmultiplied(15, 18, 24, 155)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(245, 247, 250, 165)
+            };
+            let r_rad = (8.0 * zoom).clamp(4.0, 12.0);
+            painter.rect_filled(card_rect, r_rad, overlay);
+        }
     }
 
     // Bottom-left canvas hint bar
@@ -1081,6 +1201,7 @@ fn draw_card_on_canvas(
     is_selected: bool,
     dark: bool,
     prefs: &crate::model::preferences::Preferences,
+    search_hits: &[SeqSearchHit],
 ) {
     let (accent, header_bg, card_bg) = card_palette(card, dark);
 
@@ -1210,17 +1331,58 @@ fn draw_card_on_canvas(
         );
 
         let mono_font = egui::FontId::monospace(seq_font_sz);
+        let cap_chars = shown_lines * max_chars_per_line;
+        // Build match highlight mask across full sequence
+        let mut hit_mask = vec![false; seq_chars.len()];
+        for h in search_hits {
+            let s0 = h.start_1based.saturating_sub(1).min(seq_chars.len());
+            let e0 = h.end_1based.min(seq_chars.len());
+            for flag in &mut hit_mask[s0..e0] {
+                *flag = true;
+            }
+        }
+        // If first match lies beyond initial preview window, shift preview window to show it
+        let view_offset = if let Some(first_hit) = search_hits.first() {
+            let fh0 = first_hit.start_1based.saturating_sub(1);
+            if fh0 >= cap_chars && seq_chars.len() > cap_chars {
+                fh0.saturating_sub(6).min(seq_chars.len().saturating_sub(cap_chars))
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let hl_bg = if dark {
+            egui::Color32::from_rgb(194, 128, 10)
+        } else {
+            egui::Color32::from_rgb(253, 224, 71)
+        };
+        let hl_fg = if dark {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::from_rgb(15, 23, 42)
+        };
         for row in 0..shown_lines {
-            let start = row * max_chars_per_line;
+            let start = (view_offset + row * max_chars_per_line).min(seq_chars.len());
             let end = (start + max_chars_per_line).min(seq_chars.len());
             let y_line = seq_box.top() + 3.0 * zoom + row as f32 * line_h;
             for (col, &ch) in seq_chars[start..end].iter().enumerate() {
+                let abs_idx = start + col;
+                let gx = seq_box.left() + 4.0 + col as f32 * char_w;
+                let is_hit = hit_mask.get(abs_idx).copied().unwrap_or(false);
+                if is_hit {
+                    let hrect = egui::Rect::from_min_size(
+                        egui::pos2(gx - 0.5, y_line - 0.5),
+                        egui::vec2(char_w + 0.5, line_h - 0.5),
+                    );
+                    inner_painter.rect_filled(hrect, 1.5, hl_bg);
+                }
                 inner_painter.text(
-                    egui::pos2(seq_box.left() + 4.0 + col as f32 * char_w, y_line),
+                    egui::pos2(gx, y_line),
                     egui::Align2::LEFT_TOP,
                     ch.to_string(),
                     mono_font.clone(),
-                    base_color(ch, dark),
+                    if is_hit { hl_fg } else { base_color(ch, dark) },
                 );
             }
         }
@@ -1333,6 +1495,65 @@ fn draw_inspector(
     if wb.last_sel_card_id.as_deref() != Some(sel_id.as_str()) {
         wb.last_sel_card_id = Some(sel_id.clone());
         wb.last_sel_range = None;
+    }
+
+    // Show live sequence search hits inside the selected card if active
+    let active_q = sanitize_dna(&wb.seq_search_query);
+    if !active_q.is_empty() {
+        let matches = search_whiteboard_cards(&wb.doc, &active_q, wb.seq_search_max_mm, wb.seq_search_rc);
+        if let Some(m) = matches.into_iter().find(|x| x.card_id == sel_id) {
+            let summary: Vec<String> = m
+                .hits
+                .iter()
+                .take(6)
+                .map(|h| {
+                    let s = if h.strand == PrimerStrand::Sense { "+" } else { "-" };
+                    if h.mismatches == 0 {
+                        format!("{}{}..{}", s, h.start_1based, h.end_1based)
+                    } else {
+                        format!("{}{}..{}({}mm)", s, h.start_1based, h.end_1based, h.mismatches)
+                    }
+                })
+                .collect();
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(245, 158, 11, 36))
+                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(245, 158, 11)))
+                .corner_radius(egui::CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "🔍 当前搜索命中 {} 处：{}{}",
+                            m.hits.len(),
+                            summary.join(", "),
+                            if m.hits.len() > 6 { " …" } else { "" }
+                        ))
+                        .small()
+                        .strong(),
+                    );
+                    if let Some(card) = wb.doc.card_by_id(&sel_id) {
+                        let cseq = sanitize_dna(&card.sequence);
+                        if !cseq.is_empty() {
+                            egui::ScrollArea::vertical()
+                                .id_salt(("wb_insp_hit_seq", &sel_id))
+                                .max_height(84.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(build_highlighted_dna_job(
+                                            &cseq,
+                                            &m.hits,
+                                            prefs.dark_mode,
+                                            11.5,
+                                        ))
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                });
+                        }
+                    }
+                });
+            ui.add_space(4.0);
+        }
     }
 
     // Collect partner/other card metadata for edge management before mutating selected card
@@ -1929,6 +2150,7 @@ fn draw_inspector(
     }
 
     if !other_cards.is_empty() {
+        let mut linked_target: Option<String> = None;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tr(zh, "Link to:", "连接到:")).small());
             egui::ComboBox::from_id_salt("wb_quick_link_combo")
@@ -1937,11 +2159,16 @@ fn draw_inspector(
                     for (oid, otitle, _, _) in &other_cards {
                         if ui.selectable_label(false, format!("{} ({})", otitle, oid)).clicked() {
                             let lbl = wb.new_edge_label.clone();
-                            wb.doc.add_edge(sel_id.clone(), oid.clone(), lbl);
+                            if wb.doc.add_edge(sel_id.clone(), oid.clone(), lbl) {
+                                linked_target = Some(oid.clone());
+                            }
                         }
                     }
                 });
         });
+        if let Some(tid) = linked_target {
+            maybe_trigger_auto_pcr_summary(wb, &sel_id, &tid, prefs, actions);
+        }
     }
 
     // Handle deferred card mutations
@@ -2706,6 +2933,181 @@ fn draw_bezier_arrow(
     }
 }
 
+fn draw_canvas_seq_search_bar(
+    wb: &mut WhiteboardState,
+    ui: &mut egui::Ui,
+    canvas_size: egui::Vec2,
+    zh: bool,
+) {
+    let mut focus_card: Option<(String, f32, f32, f32, f32)> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(tr(zh, "🔍 Seq Search:", "🔍 序列搜索:")).small().strong());
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut wb.seq_search_query)
+                    .desired_width(210.0)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text(tr(zh, "DNA/primer/IUPAC motif...", "输入 DNA / 引物 / IUPAC 基序...")),
+            )
+            .changed()
+        {
+            // Live search updates immediately
+        }
+        ui.label(egui::RichText::new(tr(zh, "MM≤", "错配≤")).small());
+        ui.add(egui::DragValue::new(&mut wb.seq_search_max_mm).range(0..=3));
+        ui.checkbox(&mut wb.seq_search_rc, tr(zh, "Incl. RC", "含反向互补"));
+        ui.checkbox(
+            &mut wb.seq_search_dim_nonmatches,
+            tr(zh, "Highlight only", "淡化未命中"),
+        );
+        if !wb.seq_search_query.is_empty() && ui.small_button(tr(zh, "Clear", "清空")).clicked() {
+            wb.seq_search_query.clear();
+        }
+
+        let clean_q = sanitize_dna(&wb.seq_search_query);
+        if !clean_q.is_empty() {
+            let matches = search_whiteboard_cards(
+                &wb.doc,
+                &clean_q,
+                wb.seq_search_max_mm,
+                wb.seq_search_rc,
+            );
+            let total_hits: usize = matches.iter().map(|m| m.hits.len()).sum();
+            if matches.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 65, 60),
+                    tr(zh, "No matches", "未找到匹配"),
+                );
+            } else {
+                ui.colored_label(
+                    egui::Color32::from_rgb(35, 148, 88),
+                    format!(
+                        "{} {} / {} {}",
+                        matches.len(),
+                        tr(zh, "cards", "张卡片"),
+                        total_hits,
+                        tr(zh, "hits", "处命中"),
+                    ),
+                );
+                egui::ScrollArea::horizontal()
+                    .id_salt("wb_canvas_search_chips")
+                    .max_width((ui.available_width() - 8.0).max(180.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for m in &matches {
+                                let preview_pos = m
+                                    .hits
+                                    .iter()
+                                    .take(2)
+                                    .map(|h| {
+                                        format!(
+                                            "{}{}",
+                                            if h.strand == PrimerStrand::Sense { "+" } else { "-" },
+                                            h.start_1based
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                let chip_lbl = format!(
+                                    "{} ({}·{})",
+                                    truncate_chars(&m.card_title, 18),
+                                    m.hits.len(),
+                                    preview_pos
+                                );
+                                if ui
+                                    .small_button(chip_lbl)
+                                    .on_hover_text(tr(
+                                        zh,
+                                        "Click to select and center on this card",
+                                        "点击选中并定位到该卡片",
+                                    ))
+                                    .clicked()
+                                {
+                                    if let Some(c) = wb.doc.card_by_id(&m.card_id) {
+                                        focus_card = Some((c.id.clone(), c.x, c.y, c.width, c.height));
+                                    }
+                                }
+                            }
+                        });
+                    });
+            }
+        }
+    });
+
+    if let Some((cid, x, y, w, h)) = focus_card {
+        let z = wb.doc.zoom.clamp(0.35, 2.2);
+        wb.doc.pan[0] = canvas_size.x * 0.5 - (x + w * 0.5) * z;
+        wb.doc.pan[1] = canvas_size.y * 0.5 - (y + h * 0.5) * z;
+        wb.selected_card_id = Some(cid);
+    }
+}
+
+fn draw_doc_seq_search_bar(wb: &mut WhiteboardState, ui: &mut egui::Ui, zh: bool) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(tr(zh, "🔍 Seq Search:", "🔍 序列搜索:")).small().strong());
+        ui.add(
+            egui::TextEdit::singleline(&mut wb.seq_search_query)
+                .desired_width(210.0)
+                .font(egui::TextStyle::Monospace)
+                .hint_text(tr(zh, "DNA/primer/IUPAC motif...", "搜索 Markdown 内 DNA 块 / 序列...")),
+        );
+        ui.label(egui::RichText::new(tr(zh, "MM≤", "错配≤")).small());
+        ui.add(egui::DragValue::new(&mut wb.seq_search_max_mm).range(0..=3));
+        ui.checkbox(&mut wb.seq_search_rc, tr(zh, "Incl. RC", "含反向互补"));
+        if !wb.seq_search_query.is_empty() && ui.small_button(tr(zh, "Clear", "清空")).clicked() {
+            wb.seq_search_query.clear();
+        }
+        let clean_q = sanitize_dna(&wb.seq_search_query);
+        if !clean_q.is_empty() {
+            let matches = search_markdown_dna_blocks(
+                &wb.freeform_md,
+                &clean_q,
+                wb.seq_search_max_mm,
+                wb.seq_search_rc,
+            );
+            let total_hits: usize = matches.iter().map(|m| m.hits.len()).sum();
+            if matches.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 65, 60),
+                    tr(zh, "No DNA block matches", "未找到匹配 DNA 块"),
+                );
+            } else {
+                ui.colored_label(
+                    egui::Color32::from_rgb(35, 148, 88),
+                    format!(
+                        "{} {} / {} {}",
+                        matches.len(),
+                        tr(zh, "blocks", "个序列块"),
+                        total_hits,
+                        tr(zh, "hits", "处命中"),
+                    ),
+                );
+                for m in matches.iter().take(6) {
+                    let pos_txt = m
+                        .hits
+                        .iter()
+                        .take(3)
+                        .map(|h| {
+                            format!(
+                                "{}{}..{}",
+                                if h.strand == PrimerStrand::Sense { "+" } else { "-" },
+                                h.start_1based,
+                                h.end_1based
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ui.label(
+                        egui::RichText::new(format!("[{}: {}]", m.label, pos_txt))
+                            .monospace()
+                            .small(),
+                    );
+                }
+            }
+        }
+    });
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut it = s.chars();
     let taken: String = it.by_ref().take(max_chars).collect();
@@ -2797,6 +3199,64 @@ fn highlight_palette(
             },
         ),
     }
+}
+
+fn build_highlighted_dna_job(
+    seq: &str,
+    hits: &[SeqSearchHit],
+    dark: bool,
+    font_size: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::monospace(font_size);
+    let chars: Vec<char> = seq.chars().collect();
+    let mut mask = vec![false; chars.len()];
+    for h in hits {
+        let s0 = h.start_1based.saturating_sub(1).min(chars.len());
+        let e0 = h.end_1based.min(chars.len());
+        for flag in &mut mask[s0..e0] {
+            *flag = true;
+        }
+    }
+    let hl_bg = if dark {
+        egui::Color32::from_rgb(180, 118, 12)
+    } else {
+        egui::Color32::from_rgb(253, 224, 71)
+    };
+    let hl_fg = if dark {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(15, 23, 42)
+    };
+    for (idx, &ch) in chars.iter().enumerate() {
+        let is_hit = mask[idx];
+        let color = if is_hit {
+            hl_fg
+        } else if ch.is_ascii_alphabetic() {
+            base_color(ch.to_ascii_uppercase(), dark)
+        } else if dark {
+            egui::Color32::from_rgb(185, 195, 210)
+        } else {
+            egui::Color32::from_rgb(95, 105, 120)
+        };
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        job.append(
+            s,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                background: if is_hit {
+                    hl_bg
+                } else {
+                    egui::Color32::TRANSPARENT
+                },
+                ..Default::default()
+            },
+        );
+    }
+    job
 }
 
 fn build_colored_dna_job(seq: &str, dark: bool, font_size: f32) -> egui::text::LayoutJob {
@@ -3255,6 +3715,10 @@ fn draw_freeform_document_mode(
             .color(egui::Color32::GRAY),
         );
     });
+
+    ui.separator();
+
+    draw_doc_seq_search_bar(wb, ui, zh);
 
     ui.separator();
 
@@ -3910,6 +4374,9 @@ fn draw_freeform_preview(
                                                     rc,
                                                     false,
                                                     wb.show_comp_strand_in_preview,
+                                                    &wb.seq_search_query,
+                                                    wb.seq_search_max_mm,
+                                                    wb.seq_search_rc,
                                                     prefs,
                                                     dark,
                                                     zh,
@@ -4029,6 +4496,9 @@ fn draw_freeform_preview(
                                                         &rc,
                                                         has_saved_rc,
                                                         wb.show_comp_strand_in_preview,
+                                                        &wb.seq_search_query,
+                                                        wb.seq_search_max_mm,
+                                                        wb.seq_search_rc,
                                                         prefs,
                                                         dark,
                                                         zh,
@@ -4186,6 +4656,9 @@ fn draw_dna_rc_card(
     rc: &str,
     has_saved_rc: bool,
     show_comp: bool,
+    search_query: &str,
+    search_max_mm: usize,
+    search_rc: bool,
     prefs: &crate::model::preferences::Preferences,
     dark: bool,
     zh: bool,
@@ -4193,6 +4666,12 @@ fn draw_dna_rc_card(
     deferred_edits: &mut Vec<DocEditOp>,
 ) {
     let m = compute_live_metrics(clean, prefs);
+    let clean_q = sanitize_dna(search_query);
+    let search_hits = if !clean_q.is_empty() {
+        search_dna_subsequence(clean, &clean_q, search_max_mm, search_rc)
+    } else {
+        Vec::new()
+    };
     let bg = if dark {
         egui::Color32::from_rgb(26, 32, 42)
     } else {
@@ -4239,6 +4718,14 @@ fn draw_dna_rc_card(
                     .small()
                     .color(egui::Color32::GRAY),
                 );
+                if !search_hits.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!("🔍 {} 处命中", search_hits.len()))
+                            .small()
+                            .strong()
+                            .color(egui::Color32::from_rgb(217, 119, 6)),
+                    );
+                }
                 if has_saved_rc {
                     ui.label(
                         egui::RichText::new(tr(zh, "[RC saved]", "[已写入RC]"))
@@ -4312,7 +4799,11 @@ fn draw_dna_rc_card(
                         .monospace()
                         .color(egui::Color32::GRAY),
                 );
-                ui.label(build_colored_dna_job(clean, dark, 12.0));
+                ui.label(if !search_hits.is_empty() {
+                    build_highlighted_dna_job(clean, &search_hits, dark, 12.0)
+                } else {
+                    build_colored_dna_job(clean, dark, 12.0)
+                });
             });
 
             // Below-sequence aligned 3' <- 5' complement + 5' -> 3' reverse complement

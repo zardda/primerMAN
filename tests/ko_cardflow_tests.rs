@@ -321,3 +321,103 @@ fn test_direct_transcript_id_resolution_and_cds_preview() {
     assert_eq!(prev_by_tx.cds_seq, prev_by_gene.cds_seq);
     assert!(!prev_by_tx.from_custom_cds);
 }
+
+#[test]
+fn test_amino_acid_direct_mutation_1bp_2bp_3bp_and_codon_alignment() {
+    use primerman::ko::mut_primer::choose_best_codon_for_aa;
+
+    // Minimum-mismatch codon selection checks (1bp, 2bp, 3bp)
+    assert_eq!(choose_best_codon_for_aa("GTC", 'A'), Some(("GCC", 1))); // Val->Ala (1bp)
+    assert_eq!(choose_best_codon_for_aa("ATG", 'K'), Some(("AAG", 1))); // Met->Lys (1bp)
+    assert_eq!(choose_best_codon_for_aa("GTC", 'K'), Some(("AAG", 3))); // Val->Lys (3bp: GTC->AAG)
+    assert_eq!(choose_best_codon_for_aa("GCG", 'K'), Some(("AAG", 2))); // Ala->Lys (2bp: GCG->AAG)
+
+    let thermo = ThermoCalc::new(ThermoBackend::SantaLucia);
+    let egfp_cds = "\
+        ATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGAC\
+        GGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAGGGCGAGGGCGATGCCACCTAC\
+        GGCAAGCUGACCCTGAAGTTCATCTGCACCACCGGCAAGCTGCCCGTGCCCTGGCCCACC\
+        CTCGTGACCACCCTGACCTACGGCGTGCAGTGCTTCAGCCGCTACCCCGACCACATGAAG\
+        CAGCACGACTTCTTCAAGTCCGCCATGCCCGAAGGCTACGTCCAGGAGCGCACCATCTTC\
+        TTCAAGGACGACGGCAACTACAAGACCCGCGCCGAGGTGAAGTTCGAGGGCGACACCCTG";
+
+    // Multi-base AA mutation: 3-letter protein notation + explicit codon + 1-letter + stop codon
+    // Codon 16 = CTG (Leu) -> K (AAG = 2bp), Codon 20 = GAC (Asp) -> *(TAA = 2bp)
+    let mut res = design_mutations_from_cds(
+        "EGFP",
+        "EGFP_T1",
+        egfp_cds,
+        "p.Leu16Lys, D20*",
+        &thermo,
+    )
+    .expect("direct amino acid mutation design should succeed");
+    assert_eq!(res.items.len(), 2);
+    assert_eq!(res.wt_protein.chars().nth(15), Some('L'));
+    assert_eq!(res.mut_protein_all.chars().nth(15), Some('K'));
+    assert_eq!(res.wt_protein.chars().nth(19), Some('D'));
+    assert_eq!(res.mut_protein_all.chars().nth(19), Some('*'));
+
+    // Verify exact 0-shift primer-to-codon alignment on multi-base mutation
+    let cmp0 = res.items[0].seq_comparison.as_ref().unwrap();
+    let mut_codon_entry = cmp0.codons.iter().find(|c| c.codon_pos == 16).unwrap();
+    assert_eq!(mut_codon_entry.wt_aa1, 'L');
+    assert_eq!(mut_codon_entry.mut_aa1, 'K');
+    assert!(mut_codon_entry.mut_offsets_in_codon.len() >= 2);
+    assert_eq!(mut_codon_entry.primer_mismatch_cds, [false, false, false]);
+    let mut rec_f = cmp0.primer_left_overhang.clone();
+    for c in &cmp0.codons {
+        for k in 0..3 {
+            if let Some(ch) = c.primer_f_bases[k] {
+                rec_f.push(ch);
+            }
+        }
+    }
+    rec_f.push_str(&cmp0.primer_right_overhang);
+    assert_eq!(rec_f, res.items[0].pair.seq_f);
+
+    // Switching candidate pair keeps alignment exact
+    if res.items[0].candidates.len() >= 2 {
+        let alt_f = res.items[0].candidates[1].seq_f.clone();
+        res.select_candidate_pair(0, 1);
+        let cmp2 = res.items[0].seq_comparison.as_ref().unwrap();
+        let mut rec_f2 = cmp2.primer_left_overhang.clone();
+        for c in &cmp2.codons {
+            for k in 0..3 {
+                if let Some(ch) = c.primer_f_bases[k] {
+                    rec_f2.push(ch);
+                }
+            }
+        }
+        rec_f2.push_str(&cmp2.primer_right_overhang);
+        assert_eq!(rec_f2, alt_f);
+    }
+
+    // Built-in genomic test (+ strand FG2G33560 & - strand FG1G00280) with aaN>Target notation
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fa = root.join("data").join("genome.fa.gz");
+    let ann = root.join("data").join("ann.gff3.gz");
+    let cfg = Config::load_from_dir(root).unwrap();
+    let ds = GenomeDataset::load(&fa, &ann).unwrap();
+
+    let m_plus = design_mutations(&ds, &cfg, &thermo, "FG2G33560", "aa42>K", None, None).unwrap();
+    assert_eq!(m_plus.mut_protein_all.chars().nth(41), Some('K'));
+    assert_eq!(m_plus.items[0].aa.codon_pos, 42);
+    let cp_plus = m_plus.items[0].seq_comparison.as_ref().unwrap();
+    let mut rec_plus = cp_plus.primer_left_overhang.clone();
+    for c in &cp_plus.codons {
+        for k in 0..3 {
+            if let Some(ch) = c.primer_f_bases[k] {
+                rec_plus.push(ch);
+            }
+        }
+    }
+    rec_plus.push_str(&cp_plus.primer_right_overhang);
+    assert_eq!(rec_plus, m_plus.items[0].pair.seq_f);
+
+    let m_minus = design_mutations(&ds, &cfg, &thermo, "FG1G00280", "aa50>A", None, None).unwrap();
+    assert_eq!(m_minus.mut_protein_all.chars().nth(49), Some('A'));
+    assert_eq!(m_minus.items[0].aa.codon_pos, 50);
+    let cp_minus = m_minus.items[0].seq_comparison.as_ref().unwrap();
+    let mc = cp_minus.codons.iter().find(|c| c.codon_pos == 50).unwrap();
+    assert_eq!(mc.primer_mismatch_cds, [false, false, false]);
+}

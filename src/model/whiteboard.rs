@@ -1318,3 +1318,508 @@ fn trim_blank_lines(lines: &[String]) -> Vec<String> {
         .unwrap_or(start);
     lines[start..end].to_vec()
 }
+
+// ===========================================================================
+// Sequence Search across Whiteboard Cards & Freeform Markdown DNA Blocks
+// ===========================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeqSearchHit {
+    pub start_1based: usize,
+    pub end_1based: usize,
+    pub strand: PrimerStrand,
+    pub mismatches: usize,
+    pub matched_seq: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardSearchMatch {
+    pub card_id: String,
+    pub card_title: String,
+    pub card_kind: CardKind,
+    pub seq_len: usize,
+    pub hits: Vec<SeqSearchHit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MdBlockSearchMatch {
+    pub block_idx: usize,
+    pub label: String,
+    pub seq_len: usize,
+    pub hits: Vec<SeqSearchHit>,
+}
+
+/// Search a DNA subsequence (supporting IUPAC degeneracy codes, optional mismatch tolerance,
+/// and optional reverse-complement strand search) inside `target_dna`.
+pub fn search_dna_subsequence(
+    target_dna: &str,
+    query_dna: &str,
+    max_mismatches: usize,
+    search_rc: bool,
+) -> Vec<SeqSearchHit> {
+    let target = sanitize_dna(target_dna);
+    let query = sanitize_dna(query_dna);
+    let qlen = query.len();
+    if qlen == 0 || target.len() < qlen {
+        return Vec::new();
+    }
+    let tb = target.as_bytes();
+    let qb = query.as_bytes();
+    let max_hits = 200usize;
+    let mut hits = Vec::new();
+
+    for i in 0..=(tb.len() - qlen) {
+        let mut mm = 0usize;
+        for k in 0..qlen {
+            if !crate::model::iupac::pattern_matches(tb[i + k], qb[k]) {
+                mm += 1;
+                if mm > max_mismatches {
+                    break;
+                }
+            }
+        }
+        if mm <= max_mismatches {
+            hits.push(SeqSearchHit {
+                start_1based: i + 1,
+                end_1based: i + qlen,
+                strand: PrimerStrand::Sense,
+                mismatches: mm,
+                matched_seq: target[i..i + qlen].to_string(),
+            });
+            if hits.len() >= max_hits {
+                break;
+            }
+        }
+    }
+
+    if search_rc && hits.len() < max_hits {
+        let rc_q = reverse_complement(&query);
+        let rqb = rc_q.as_bytes();
+        // Avoid duplicating identical hits if query is palindromic
+        let is_pal = rc_q == query;
+        if !is_pal {
+            for i in 0..=(tb.len() - qlen) {
+                let mut mm = 0usize;
+                for k in 0..qlen {
+                    if !crate::model::iupac::pattern_matches(tb[i + k], rqb[k]) {
+                        mm += 1;
+                        if mm > max_mismatches {
+                            break;
+                        }
+                    }
+                }
+                if mm <= max_mismatches {
+                    hits.push(SeqSearchHit {
+                        start_1based: i + 1,
+                        end_1based: i + qlen,
+                        strand: PrimerStrand::AntiSense,
+                        mismatches: mm,
+                        matched_seq: target[i..i + qlen].to_string(),
+                    });
+                    if hits.len() >= max_hits {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    hits.sort_by_key(|h| (h.mismatches, h.start_1based, h.strand == PrimerStrand::AntiSense));
+    hits
+}
+
+/// Search DNA subsequence matches across all cards on a `WhiteboardDoc`.
+pub fn search_whiteboard_cards(
+    doc: &WhiteboardDoc,
+    query_dna: &str,
+    max_mismatches: usize,
+    search_rc: bool,
+) -> Vec<CardSearchMatch> {
+    let q = sanitize_dna(query_dna);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for card in &doc.cards {
+        let target = if !card.sequence.trim().is_empty() {
+            sanitize_dna(&card.sequence)
+        } else if looks_like_dna_block(&card.body) {
+            sanitize_dna(&card.body)
+        } else {
+            String::new()
+        };
+        if target.len() < q.len() {
+            continue;
+        }
+        let hits = search_dna_subsequence(&target, &q, max_mismatches, search_rc);
+        if !hits.is_empty() {
+            out.push(CardSearchMatch {
+                card_id: card.id.clone(),
+                card_title: card.title.clone(),
+                card_kind: card.kind,
+                seq_len: target.len(),
+                hits,
+            });
+        }
+    }
+    out
+}
+
+/// Search DNA subsequence matches across all DNA code blocks and standalone DNA paragraphs in Markdown.
+pub fn search_markdown_dna_blocks(
+    md: &str,
+    query_dna: &str,
+    max_mismatches: usize,
+    search_rc: bool,
+) -> Vec<MdBlockSearchMatch> {
+    let q = sanitize_dna(query_dna);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let blocks = crate::model::md_note::parse_markdown_blocks(md);
+    let mut out = Vec::new();
+    let mut seq_idx = 0usize;
+    for blk in blocks {
+        match blk {
+            crate::model::md_note::MdBlock::CodeBlock {
+                lang,
+                content,
+                is_dna,
+                block_index,
+            } => {
+                if is_dna || crate::model::md_note::looks_like_dna_fragment(&content) {
+                    let clean = crate::model::md_note::extract_primary_dna_from_block(&content);
+                    if clean.len() >= q.len() {
+                        let hits = search_dna_subsequence(&clean, &q, max_mismatches, search_rc);
+                        if !hits.is_empty() {
+                            let tag = if lang.trim().is_empty() {
+                                "dna"
+                            } else {
+                                lang.trim()
+                            };
+                            out.push(MdBlockSearchMatch {
+                                block_idx: block_index,
+                                label: format!("Block #{} ({})", block_index + 1, tag),
+                                seq_len: clean.len(),
+                                hits,
+                            });
+                        }
+                    }
+                }
+            }
+            crate::model::md_note::MdBlock::Paragraph {
+                standalone_dna: Some((clean, _, _)),
+                ..
+            } => {
+                seq_idx += 1;
+                if clean.len() >= q.len() {
+                    let hits = search_dna_subsequence(&clean, &q, max_mismatches, search_rc);
+                    if !hits.is_empty() {
+                        out.push(MdBlockSearchMatch {
+                            block_idx: 1000 + seq_idx,
+                            label: format!("DNA 段落 #{}", seq_idx),
+                            seq_len: clean.len(),
+                            hits,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// ===========================================================================
+// Automatic PCR Summary Card when 2 Primer Cards link to a Sequence Card
+// ===========================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoPcrSummary {
+    pub seq_card_id: String,
+    pub primer_a_id: String,
+    pub primer_b_id: String,
+    pub summary_card_id: String,
+    pub product_len: Option<usize>,
+    pub ta_recommended_c: f64,
+    pub tm_a_c: f64,
+    pub tm_b_c: f64,
+}
+
+/// Locate a primer binding site on `template` (supporting exact match, <=2 mismatches,
+/// and 3' annealing cores for tailed homology/restriction primers).
+/// Returns `(start_1based, end_1based, strand, tail_5p_len, mismatches)`.
+fn find_primer_binding_on_template(
+    template: &str,
+    primer: &str,
+) -> Option<(usize, usize, PrimerStrand, usize, usize)> {
+    let tpl = sanitize_dna(template);
+    let pr = sanitize_dna(primer);
+    if tpl.len() < 10 || pr.len() < 10 {
+        return None;
+    }
+
+    // 1. Full-length exact match, then up to 2 mismatches
+    for max_mm in [0usize, 2usize] {
+        let hits = search_dna_subsequence(&tpl, &pr, max_mm, true);
+        if let Some(h) = hits.first() {
+            return Some((h.start_1based, h.end_1based, h.strand, 0, h.mismatches));
+        }
+    }
+
+    // 2. 3'-anchored annealing core (for primers with 5' homology / enzyme tails)
+    let min_core = 14usize;
+    if pr.len() > min_core {
+        for core_len in (min_core..pr.len()).rev() {
+            let core = &pr[pr.len() - core_len..];
+            let hits = search_dna_subsequence(&tpl, core, 0, true);
+            if let Some(h) = hits.first() {
+                return Some((
+                    h.start_1based,
+                    h.end_1based,
+                    h.strand,
+                    pr.len() - core_len,
+                    0,
+                ));
+            }
+        }
+        for core_len in (16usize.min(pr.len())..pr.len()).rev() {
+            let core = &pr[pr.len() - core_len..];
+            let hits = search_dna_subsequence(&tpl, core, 1, true);
+            if let Some(h) = hits.first() {
+                return Some((
+                    h.start_1based,
+                    h.end_1based,
+                    h.strand,
+                    pr.len() - core_len,
+                    h.mismatches,
+                ));
+            }
+        }
+    }
+
+    None
+}
+
+impl WhiteboardDoc {
+    /// When 2 or more `CardKind::Primer` cards are connected directly to `seq_card_id`
+    /// (`CardKind::Sequence`), automatically create or update an Amber summary `CardKind::Note`
+    /// card containing the recommended annealing temperature (Ta) and expected PCR product size (bp).
+    pub fn sync_pcr_summary_for_sequence(
+        &mut self,
+        seq_card_id: &str,
+        prefs: &Preferences,
+    ) -> Option<AutoPcrSummary> {
+        let seq_card = self.card_by_id(seq_card_id)?.clone();
+        if seq_card.kind != CardKind::Sequence {
+            return None;
+        }
+        let template = sanitize_dna(&seq_card.sequence);
+        if template.len() < 20 {
+            return None;
+        }
+
+        // Gather distinct connected Primer cards preserving edge connection order
+        let mut connected_ids: Vec<String> = Vec::new();
+        for e in &self.edges {
+            let other = if e.from_id == seq_card_id {
+                Some(&e.to_id)
+            } else if e.to_id == seq_card_id {
+                Some(&e.from_id)
+            } else {
+                None
+            };
+            if let Some(oid) = other {
+                if !connected_ids.contains(oid) {
+                    if let Some(c) = self.card_by_id(oid) {
+                        if c.kind == CardKind::Primer && sanitize_dna(&c.sequence).len() >= 10 {
+                            connected_ids.push(oid.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if connected_ids.len() < 2 {
+            return None;
+        }
+
+        // Evaluate binding sites for each connected primer
+        let mut infos: Vec<(WhiteboardCard, String, Option<(usize, usize, PrimerStrand, usize, usize)>)> =
+            Vec::with_capacity(connected_ids.len());
+        for pid in &connected_ids {
+            if let Some(pc) = self.card_by_id(pid).cloned() {
+                let pseq = sanitize_dna(&pc.sequence);
+                let bind = find_primer_binding_on_template(&template, &pseq);
+                infos.push((pc, pseq, bind));
+            }
+        }
+
+        // Prefer the most recently connected opposite-strand pair forming a valid amplicon
+        let mut best_pair: Option<(usize, usize, usize, usize, usize, usize, usize)> = None;
+        // (i_fwd, i_rev, s_f, e_r, tail_f, tail_r, product_len)
+        for i in (0..infos.len()).rev() {
+            for j in (0..infos.len()).rev() {
+                if i == j {
+                    continue;
+                }
+                if let (Some((sf, _ef, st_f, tf, _)), Some((_sr, er, st_r, tr, _))) =
+                    (infos[i].2, infos[j].2)
+                {
+                    if st_f == PrimerStrand::Sense
+                        && st_r == PrimerStrand::AntiSense
+                        && sf <= er
+                    {
+                        let plen = (er - sf + 1) + tf + tr;
+                        best_pair = Some((i, j, sf, er, tf, tr, plen));
+                        break;
+                    }
+                }
+            }
+            if best_pair.is_some() {
+                break;
+            }
+        }
+
+        let (idx_a, idx_b, product_info) = if let Some((ifwd, irev, sf, er, tf, tr, plen)) = best_pair
+        {
+            (ifwd, irev, Some((sf, er, tf, tr, plen)))
+        } else {
+            (infos.len() - 2, infos.len() - 1, None)
+        };
+
+        let (card_a, seq_a, bind_a) = &infos[idx_a];
+        let (card_b, seq_b, bind_b) = &infos[idx_b];
+
+        // Compute Tm using template-annealing core when primer carries a 5' tail
+        let core_a = match bind_a {
+            Some((_, _, _, tail, _)) if *tail > 0 && *tail < seq_a.len() => &seq_a[*tail..],
+            _ => seq_a.as_str(),
+        };
+        let core_b = match bind_b {
+            Some((_, _, _, tail, _)) if *tail > 0 && *tail < seq_b.len() => &seq_b[*tail..],
+            _ => seq_b.as_str(),
+        };
+        let ma = compute_live_metrics(core_a, prefs);
+        let mb = compute_live_metrics(core_b, prefs);
+        let tm_a = ma.tm_santalucia.unwrap_or(ma.tm_breslauer);
+        let tm_b = mb.tm_santalucia.unwrap_or(mb.tm_breslauer);
+        let ta_rec = tm_a.min(tm_b) - 3.0;
+        let delta_tm = (tm_a - tm_b).abs();
+
+        let (title, body, edge_lbl, product_len) = if let Some((sf, er, tf, tr, plen)) = product_info
+        {
+            let amp_gc = gc_percent(&template[sf - 1..er]);
+            let tail_note = if tf > 0 || tr > 0 {
+                format!("（含5'尾: F+{} nt / R+{} nt）", tf, tr)
+            } else {
+                String::new()
+            };
+            let title = format!(
+                "📊 PCR 总结: {} ({} bp | Ta {:.1}°C)",
+                seq_card.title, plen, ta_rec
+            );
+            let body = format!(
+                "模板序列: {} ({} bp)\n片段大小: {} bp{}\n扩增区间: {}..{} bp (GC {:.1}%)\n推荐退火温度 (Ta): {:.1} °C  (ΔTm = {:.1} °C)\n\n引物 F: {} | {} nt | Tm {:.1} °C\n引物 R: {} | {} nt | Tm {:.1} °C",
+                seq_card.title,
+                template.len(),
+                plen,
+                tail_note,
+                sf,
+                er,
+                amp_gc,
+                ta_rec,
+                delta_tm,
+                card_a.title,
+                seq_a.len(),
+                tm_a,
+                card_b.title,
+                seq_b.len(),
+                tm_b,
+            );
+            (
+                title,
+                body,
+                format!("{} bp | Ta {:.1}°C", plen, ta_rec),
+                Some(plen),
+            )
+        } else {
+            let title = format!(
+                "📊 PCR 总结: {} (Ta {:.1}°C)",
+                seq_card.title, ta_rec
+            );
+            let body = format!(
+                "模板序列: {} ({} bp)\n片段大小: 未匹配到相对链有效扩增区（请核对引物方向/序列）\n推荐退火温度 (Ta): {:.1} °C  (ΔTm = {:.1} °C)\n\n引物 A: {} | {} nt | Tm {:.1} °C\n引物 B: {} | {} nt | Tm {:.1} °C",
+                seq_card.title,
+                template.len(),
+                ta_rec,
+                delta_tm,
+                card_a.title,
+                seq_a.len(),
+                tm_a,
+                card_b.title,
+                seq_b.len(),
+                tm_b,
+            );
+            (title, body, format!("Ta {:.1}°C", ta_rec), None)
+        };
+
+        let marker = format!("[AutoPCR:{}]", seq_card_id);
+        let summary_id = if let Some(existing) = self
+            .cards
+            .iter_mut()
+            .find(|c| c.annotation.purpose.contains(&marker))
+        {
+            existing.title = title;
+            existing.color_tag = CardColor::Amber;
+            existing.annotation.purpose = format!("{} {} + {}", marker, card_a.title, card_b.title);
+            existing.annotation.annealing_temp = format!("{:.1} °C", ta_rec);
+            existing.body = body;
+            existing.id.clone()
+        } else {
+            let sid = self.alloc_card_id();
+            let mut sc = WhiteboardCard::new(
+                sid.clone(),
+                CardKind::Note,
+                title,
+                seq_card.x,
+                seq_card.y + seq_card.height + 56.0,
+            );
+            sc.width = 390.0;
+            sc.height = 225.0;
+            sc.color_tag = CardColor::Amber;
+            sc.annotation = CardAnnotation {
+                purpose: format!("{} {} + {}", marker, card_a.title, card_b.title),
+                annealing_temp: format!("{:.1} °C", ta_rec),
+                mutation_note: String::new(),
+            };
+            sc.body = body;
+            self.cards.push(sc);
+            sid
+        };
+
+        // Ensure edges from sequence + both primers point to the summary card (updating labels)
+        if let Some(e) = self
+            .edges
+            .iter_mut()
+            .find(|e| e.from_id == seq_card_id && e.to_id == summary_id)
+        {
+            e.label = edge_lbl;
+        } else {
+            self.add_edge(seq_card_id.to_string(), summary_id.clone(), edge_lbl);
+        }
+        self.add_edge(card_a.id.clone(), summary_id.clone(), "F".to_string());
+        self.add_edge(card_b.id.clone(), summary_id.clone(), "R".to_string());
+        self.dirty = true;
+
+        Some(AutoPcrSummary {
+            seq_card_id: seq_card_id.to_string(),
+            primer_a_id: card_a.id.clone(),
+            primer_b_id: card_b.id.clone(),
+            summary_card_id: summary_id,
+            product_len,
+            ta_recommended_c: ta_rec,
+            tm_a_c: tm_a,
+            tm_b_c: tm_b,
+        })
+    }
+}

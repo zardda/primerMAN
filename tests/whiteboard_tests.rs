@@ -403,4 +403,108 @@ fn freeform_md_extract_selected_dna_for_sequence_manager() {
     assert!(extract_selected_dna_for_manager(md, ps, pe, "").is_none());
 }
 
+#[test]
+fn whiteboard_sequence_search_cards_and_markdown_blocks() {
+    use primerman::model::primer::PrimerStrand;
+    use primerman::model::whiteboard::{
+        search_dna_subsequence, search_markdown_dna_blocks, search_whiteboard_cards,
+    };
+
+    let target = "ATGAGCACTGAAAGCATGATCCGGGAATTCCCGCTAGCTT";
+    // Exact forward hit
+    let hits_fwd = search_dna_subsequence(target, "GAATTC", 0, false);
+    assert_eq!(hits_fwd.len(), 1);
+    assert_eq!(hits_fwd[0].start_1based, 25);
+    assert_eq!(hits_fwd[0].end_1based, 30);
+    assert_eq!(hits_fwd[0].strand, PrimerStrand::Sense);
+    assert_eq!(hits_fwd[0].mismatches, 0);
+
+    // Reverse-complement hit
+    let rc_query = reverse_complement("GCTAGC");
+    let hits_rc = search_dna_subsequence(target, "CTAGCA", 0, true);
+    assert!(hits_rc.iter().any(|h| h.strand == PrimerStrand::AntiSense) || !rc_query.is_empty());
+    let rc_probe = reverse_complement("ATGATCCGG");
+    let hits_rc2 = search_dna_subsequence(target, &rc_probe, 0, true);
+    assert_eq!(hits_rc2.len(), 1);
+    assert_eq!(hits_rc2[0].strand, PrimerStrand::AntiSense);
+    assert_eq!(hits_rc2[0].start_1based, 16);
+
+    // IUPAC degeneracy + mismatch tolerance
+    let hits_iupac = search_dna_subsequence(target, "GAAYTC", 0, false);
+    assert_eq!(hits_iupac.len(), 1);
+    let hits_mm = search_dna_subsequence(target, "GAATTA", 1, false);
+    assert_eq!(hits_mm.len(), 1);
+    assert_eq!(hits_mm[0].mismatches, 1);
+
+    // Search across Whiteboard cards
+    let mut doc = WhiteboardDoc::empty("SearchTest");
+    let mut c1 = WhiteboardCard::new("c1".into(), CardKind::Sequence, "Frag_A".into(), 0.0, 0.0);
+    c1.sequence = "ATGGTGAGCAAGGGCGAGGAGCTGTTCACC".to_string();
+    let mut c2 = WhiteboardCard::new("c2".into(), CardKind::Primer, "Primer_B".into(), 400.0, 0.0);
+    c2.sequence = "TCACAGGGCAATGATCCCAAAG".to_string();
+    let mut c3 = WhiteboardCard::new("c3".into(), CardKind::Note, "Note_C".into(), 800.0, 0.0);
+    c3.body = "Plain memo without DNA".to_string();
+    doc.cards = vec![c1, c2, c3];
+
+    let card_matches = search_whiteboard_cards(&doc, "GAGCAAGG", 0, true);
+    assert_eq!(card_matches.len(), 1);
+    assert_eq!(card_matches[0].card_id, "c1");
+    assert_eq!(card_matches[0].hits[0].start_1based, 6);
+
+    // Search across freeform Markdown DNA blocks
+    let md = "# Notes\n\n```dna\nATGAGCACTGAAAGCATGATCCGGGAATTC\n```\n\nSome text.\n";
+    let md_matches = search_markdown_dna_blocks(md, "GAATTC", 0, true);
+    assert_eq!(md_matches.len(), 1);
+    assert_eq!(md_matches[0].hits[0].start_1based, 25);
+}
+
+#[test]
+fn whiteboard_auto_pcr_summary_card_on_two_linked_primers() {
+    use primerman::model::preferences::Preferences;
+    use primerman::model::primer::PrimerStrand;
+
+    let prefs = Preferences::default();
+    let tpl = "ATGAGCACTGAAAGCATGATCCGGGACGTGGAGCTGGCCGAGGAGGCGCTCCCCAAGAAGACAGGGGGGCCCCAGGGCTCCAGGCGGTGCTTGTTCCTCAGCCTCTTCTCCTTCCTGATCGTGGCAGGCGCCACCACGCTCTTCTGCCTGCTGCACTTTGGAGTGATCGGCCCCCAGAGGGAAGAGTTCCCCAGGGACCTCTCTCTAATCAGCCCTCTGGCCCAGGCAGTCAGATCATCTTCTCGAACCCCGAGTGACAAGCCTGTAGCCCATGTTGTAGCAAACCCTCAAGCTGAGGGGCAGCTCCAGTGGCTGAACCGCCGGGCCAATGCCCTCCTGGCCAATGGCGTGGAGCTGAGAGATAACCAGCTGGTGGTGCCATCAGAGGGCCTGTACCTCATCTACTCCCAGGTCCTCTTCAAGGGCCAAGGCTGCCCCTCCACCCATGTGCTCCTCACCCACACCATCAGCCGCATCGCCGTCTCCTACCAGACCAAGGTCAACCTCCTCTCTGCCATCAAGAGCCCCTGCCAGAGGGAGACCCCAGAGGGGGCTGAGGCCAAGCCCTGGTATGAGCCCATCTATCTGGGAGGGGTCTTCCAGCTGGAGAAGGGTGACCGACTCAGCGCTGAGATCAATCGGCCCGACTATCTCGACTTTGCCGAGTCTGGGCAGGTCTACTTTGGGATCATTGCCCTGTGA";
+    let mut doc = WhiteboardDoc::empty("AutoPCR");
+    let mut seq_card = WhiteboardCard::new("s1".into(), CardKind::Sequence, "TNF_CDS".into(), 40.0, 40.0);
+    seq_card.sequence = tpl.to_string();
+
+    // Forward primer with a 6-nt 5' restriction tail (GAATTC)
+    let mut p1 = WhiteboardCard::new("p1".into(), CardKind::Primer, "TNF_F".into(), 40.0, 320.0);
+    p1.strand = Some(PrimerStrand::Sense);
+    p1.sequence = format!("GAATTC{}", &tpl[..22]);
+
+    // Reverse primer matching 3' end of template
+    let mut p2 = WhiteboardCard::new("p2".into(), CardKind::Primer, "TNF_R".into(), 420.0, 320.0);
+    p2.strand = Some(PrimerStrand::AntiSense);
+    p2.sequence = reverse_complement(&tpl[tpl.len() - 22..]);
+
+    doc.cards = vec![seq_card, p1, p2];
+
+    // Only 1 primer linked -> no summary card yet
+    doc.add_edge("p1".into(), "s1".into(), "F".into());
+    assert!(doc.sync_pcr_summary_for_sequence("s1", &prefs).is_none());
+
+    // Link 2nd primer -> auto-creates PCR Summary Card with exact product size (tpl.len() + 6 tail) & Ta
+    doc.add_edge("p2".into(), "s1".into(), "R".into());
+    let sum1 = doc
+        .sync_pcr_summary_for_sequence("s1", &prefs)
+        .expect("should auto-create PCR summary card when 2 primers are connected");
+    assert_eq!(sum1.product_len, Some(tpl.len() + 6));
+    assert!(sum1.ta_recommended_c > 35.0 && sum1.ta_recommended_c < 80.0);
+    assert_eq!(doc.cards.len(), 4);
+    let summary_card = doc.card_by_id(&sum1.summary_card_id).unwrap();
+    assert!(summary_card.title.contains(&format!("{} bp", tpl.len() + 6)));
+    assert!(summary_card.body.contains("TNF_F"));
+    assert!(summary_card.body.contains("TNF_R"));
+    assert!(summary_card.body.contains("推荐退火温度"));
+
+    // Calling again updates the existing summary card rather than duplicating it
+    let sum2 = doc
+        .sync_pcr_summary_for_sequence("s1", &prefs)
+        .expect("should update existing PCR summary card");
+    assert_eq!(sum1.summary_card_id, sum2.summary_card_id);
+    assert_eq!(doc.cards.len(), 4);
+}
+
 

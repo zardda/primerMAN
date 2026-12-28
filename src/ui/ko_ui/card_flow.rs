@@ -925,7 +925,7 @@ fn draw_local_codon_comparison(
 
     ui.label(
         RichText::new(format!(
-            "引物对应密码子范围：CDS {}–{} bp（密码子 #{}–#{} · 与 {} / {} {} nt 逐碱基对齐：5'左臂 {} + 突变 1 + 3'右臂 {}）",
+            "引物对应密码子范围：CDS {}–{} bp（密码子 #{}–#{} · 与 {} / {} {} nt 逐碱基对齐：5'左臂 {} + 突变 {} + 3'右臂 {}）",
             p_start,
             p_end,
             comp.codons.first().map(|c| c.codon_pos).unwrap_or(1),
@@ -934,6 +934,7 @@ fn draw_local_codon_comparison(
             item.name_r,
             p_len,
             item.pair.left_len,
+            item.pair.mut_span_len.max(1),
             item.pair.right_len,
         ))
         .size(11.5)
@@ -997,7 +998,7 @@ fn draw_local_codon_comparison(
                                 let mut job = LayoutJob::default();
                                 for (k, ch) in c.wt_codon.chars().enumerate() {
                                     let in_primer = c.primer_f_bases[k].is_some();
-                                    let fmt = if c.mut_offset_in_codon == Some(k) {
+                                    let fmt = if c.is_base_mutated(k) {
                                         TextFormat {
                                             font_id: FontId::monospace(13.0),
                                             color: wt_hi_fg,
@@ -1023,7 +1024,7 @@ fn draw_local_codon_comparison(
                                 let mut job = LayoutJob::default();
                                 for (k, ch) in c.mut_codon.chars().enumerate() {
                                     let in_primer = c.primer_f_bases[k].is_some();
-                                    let fmt = if c.mut_offset_in_codon == Some(k) {
+                                    let fmt = if c.is_base_mutated(k) {
                                         TextFormat {
                                             font_id: FontId::monospace(13.0),
                                             color: mut_hi_fg,
@@ -1054,7 +1055,7 @@ fn draw_local_codon_comparison(
                                 let mut job = LayoutJob::default();
                                 for k in 0..3 {
                                     if let Some(ch) = c.primer_f_bases[k] {
-                                        let (fg, bg) = if c.mut_offset_in_codon == Some(k) {
+                                        let (fg, bg) = if c.is_base_mutated(k) {
                                             (mut_hi_fg, mut_hi_bg)
                                         } else if c.primer_mismatch_cds[k] {
                                             (mm_fg, mm_bg)
@@ -1092,7 +1093,7 @@ fn draw_local_codon_comparison(
                             for c in &comp.codons {
                                 let mut job = LayoutJob::default();
                                 for k in 0..3 {
-                                    if c.mut_offset_in_codon == Some(k) {
+                                    if c.is_base_mutated(k) {
                                         job.append(
                                             "↓",
                                             0.0,
@@ -1139,7 +1140,7 @@ fn draw_local_codon_comparison(
                                 let mut job = LayoutJob::default();
                                 for k in 0..3 {
                                     if let Some(ch) = c.primer_r_comp_bases[k] {
-                                        let (fg, bg) = if c.mut_offset_in_codon == Some(k) {
+                                        let (fg, bg) = if c.is_base_mutated(k) {
                                             (mut_hi_fg, mut_hi_bg)
                                         } else if c.primer_mismatch_cds[k] {
                                             (mm_fg, mm_bg)

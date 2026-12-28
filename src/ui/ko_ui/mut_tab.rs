@@ -1,7 +1,8 @@
 use crate::bio::oligo_tools::calc_oligo_tm;
 use crate::ko::mut_primer::{
-    aa_property_zh, codon_aa1, codon_aa3, sanitize_cds_input, translate_cds_1letter, MutItem,
-    MutResult, TranscriptCdsPreview, TxSummary,
+    aa_info_by_1, aa_property_zh, choose_best_codon_for_aa, codon_aa1, codon_aa3, codons_for_aa1,
+    sanitize_cds_input, translate_cds_1letter, MutItem, MutResult, TranscriptCdsPreview,
+    TxSummary, ALL_AMINO_ACIDS,
 };
 use crate::model::iupac::{gc_percent, reverse_complement};
 use crate::model::oligo::OligoTmParams;
@@ -146,6 +147,12 @@ pub struct ManualPulledPrimer {
     pub gc: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutPickMode {
+    AminoAcid,
+    SingleBase,
+}
+
 pub struct MutTabState {
     pub gene_input: String,
     pub last_loaded_gene: String,
@@ -174,6 +181,10 @@ pub struct MutTabState {
     pub pull_dir: ManualPullDirection,
     pub selected_mut_pos: Option<usize>,
     pub selected_mut_base: char,
+    pub mut_pick_mode: MutPickMode,
+    pub aa_prop_filter: usize,
+    pub selected_target_aa: char,
+    pub selected_target_codon: String,
     pub manual_primers: Vec<ManualPulledPrimer>,
 }
 
@@ -205,16 +216,21 @@ impl Default for MutTabState {
             pull_dir: ManualPullDirection::Forward,
             selected_mut_pos: None,
             selected_mut_base: 'G',
+            mut_pick_mode: MutPickMode::AminoAcid,
+            aa_prop_filter: 0,
+            selected_target_aa: 'A',
+            selected_target_codon: String::new(),
             manual_primers: Vec::new(),
         }
     }
 }
 
-const MUT_EXAMPLES: [(&str, &str, &str); 4] = [
+const MUT_EXAMPLES: [(&str, &str, &str); 5] = [
     ("① 标准正链：FG2G33560 · 125C>G", "FG2G33560", "125C>G"),
-    ("② 简写识别WT：FG1G15140 · 250G", "FG1G15140", "250G"),
-    ("③ 负链含内含子：FG1G00280 · 300C>T", "FG1G00280", "300C>T"),
-    ("④ 多位点单点：FG2G33560 · 125C>G, 300C>T", "FG2G33560", "125C>G, 300C>T"),
+    ("② 氨基酸突变：FG2G33560 · aa42>K", "FG2G33560", "aa42>K"),
+    ("③ 简写识别WT：FG1G15140 · 250G", "FG1G15140", "250G"),
+    ("④ 负链含内含子：FG1G00280 · 300C>T", "FG1G00280", "300C>T"),
+    ("⑤ 多位点混合：FG2G33560 · 125C>G, aa100>A", "FG2G33560", "125C>G, aa100>A"),
 ];
 
 fn mut_default_layout(canvas: &mut CardCanvasState, key: &str) {
@@ -238,7 +254,7 @@ fn comp_dna_char(b: u8) -> char {
     }
 }
 
-fn marked_seq_job(seq: &str, idx1: usize, dark: bool) -> LayoutJob {
+fn marked_seq_job(seq: &str, idx1: usize, span_len: usize, dark: bool) -> LayoutJob {
     let mut job = LayoutJob::default();
     let base_fg = if dark {
         theme::TEXT_DARK
@@ -267,16 +283,20 @@ fn marked_seq_job(seq: &str, idx1: usize, dark: bool) -> LayoutJob {
 
     let bytes = seq.as_bytes();
     let pos = idx1.saturating_sub(1).min(bytes.len());
+    let span_end = (pos + span_len.max(1)).min(bytes.len());
     if pos > 0 {
         let prefix: String = bytes[..pos].iter().map(|b| b.to_ascii_lowercase() as char).collect();
         job.append(&prefix, 0.0, normal_fmt.clone());
     }
-    if pos < bytes.len() {
-        let ch = (bytes[pos].to_ascii_uppercase() as char).to_string();
-        job.append(&ch, 0.0, hi_fmt);
+    if pos < span_end {
+        let hi: String = bytes[pos..span_end]
+            .iter()
+            .map(|b| b.to_ascii_uppercase() as char)
+            .collect();
+        job.append(&hi, 0.0, hi_fmt);
     }
-    if pos + 1 < bytes.len() {
-        let suffix: String = bytes[pos + 1..]
+    if span_end < bytes.len() {
+        let suffix: String = bytes[span_end..]
             .iter()
             .map(|b| b.to_ascii_lowercase() as char)
             .collect();
@@ -556,14 +576,14 @@ impl MutTabState {
 
             ui.add_space(10.0);
             ui.label(
-                RichText::new("CDS 点突变位点（第几位碱基，单点突变；也可在下方转录本对照图上直接点击选点）")
+                RichText::new("点突变位点（支持核苷酸 SNP 或直接输入氨基酸突变；也可在下方列表直接选氨基酸类型）")
                     .size(13.0)
                     .strong(),
             );
             let m_resp = ui.add_sized(
                 [ui.available_width(), 36.0],
                 egui::TextEdit::singleline(&mut self.muts_input)
-                    .hint_text("例如：125C>G 或简写 125G（多个：125C>G, 300C>T）")
+                    .hint_text("例如：125C>G、125G 或氨基酸突变 p.Ala42Lys / A42K / Q50* / aa42>K（多个用逗号分隔）")
                     .font(egui::FontId::monospace(14.0))
                     .margin(Margin::symmetric(10, 8)),
             );
@@ -738,7 +758,7 @@ impl MutTabState {
 
     fn render_card_flow(
         &mut self,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
         ui: &mut egui::Ui,
         db_primers: &[DbPrimerOption],
         dark: bool,
@@ -752,7 +772,6 @@ impl MutTabState {
         let Some(item) = r.items.get(item_idx).cloned() else {
             return;
         };
-        let tex_opt = card.ensure_texture(ctx).cloned();
 
         let layout_key = format!("mut_{}_{}_{}", r.gene, r.tx, item.idx);
         if self.canvas.layout_key != layout_key {
@@ -1009,7 +1028,7 @@ impl MutTabState {
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.add(
-                                        egui::Label::new(marked_seq_job(&p.seq_r, p.mut_idx_r, dark))
+                                        egui::Label::new(marked_seq_job(&p.seq_r, p.mut_idx_r, p.mut_span_len, dark))
                                             .selectable(true)
                                             .wrap_mode(egui::TextWrapMode::Extend),
                                     );
@@ -1096,7 +1115,7 @@ impl MutTabState {
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.add(
-                                        egui::Label::new(marked_seq_job(&p.seq_f, p.mut_idx_f, dark))
+                                        egui::Label::new(marked_seq_job(&p.seq_f, p.mut_idx_f, p.mut_span_len, dark))
                                             .selectable(true)
                                             .wrap_mode(egui::TextWrapMode::Extend),
                                     );
@@ -1434,37 +1453,9 @@ impl MutTabState {
                             primers,
                         });
                     }
-                    if let Some(tex) = &tex_opt {
-                        if ui.small_button("🔍 放大模式图").clicked() {
-                            actions.push(MutAction::ZoomSvg {
-                                title: format!("{} 点突变模式图", r.gene),
-                                texture: tex.clone(),
-                            });
-                        }
-                    }
-                    if !r.svg.is_empty() {
-                        if ui.small_button("💾 存 SVG").clicked() {
-                            actions.push(MutAction::SaveSvg {
-                                filename: format!("{}_点突变_模式图.svg", r.gene),
-                                svg: r.svg.clone(),
-                            });
-                        }
-                        if ui.small_button("🖼 存 PNG").clicked() {
-                            actions.push(MutAction::SavePng {
-                                filename: format!("{}_点突变_模式图.png", r.gene),
-                                svg: r.svg.clone(),
-                            });
-                        }
-                    }
                 });
             },
         );
-
-        // Clean schematic-only diagram card below (no classic table or text report)
-        ui.add_space(8.0);
-        if let Some(card) = &mut self.card {
-            render_mut_schematic_only_card(ctx, ui, card, dark, actions);
-        }
     }
 
     fn render_transcript_viewer(
@@ -2253,96 +2244,336 @@ impl MutTabState {
                                 .strong()
                                 .color(if dark { Color32::WHITE } else { NAVY }),
                         );
-                        if let Some(mp) = self.selected_mut_pos.filter(|&p| p >= 1 && p <= cds_len) {
-                            let wt_ch = cds_bytes[mp - 1] as char;
-                            let c_idx = (mp - 1) / 3;
-                            let c_off = (mp - 1) % 3;
-                            let c_start = c_idx * 3;
-                            let mut aa_preview = String::new();
-                            if c_start + 3 <= cds_len {
-                                let wt_c = String::from_utf8_lossy(&cds_bytes[c_start..c_start + 3]).into_owned();
-                                let mut mb = cds_bytes[c_start..c_start + 3].to_vec();
-                                mb[c_off] = self.selected_mut_base as u8;
-                                let mut_c = String::from_utf8_lossy(&mb).into_owned();
-                                let waa3 = codon_aa3(&wt_c);
-                                let maa3 = codon_aa3(&mut_c);
-                                let waa1 = codon_aa1(&wt_c);
-                                let maa1 = codon_aa1(&mut_c);
-                                aa_preview = format!(
-                                    "aa #{} : {} ({}) → {} ({}) [{}→{}]",
-                                    c_idx + 1,
-                                    waa3,
-                                    wt_c,
-                                    maa3,
-                                    mut_c,
-                                    aa_property_zh(waa1),
-                                    aa_property_zh(maa1)
-                                );
+                        ui.selectable_value(
+                            &mut self.mut_pick_mode,
+                            MutPickMode::AminoAcid,
+                            "🧬 按氨基酸突变（列表选择）",
+                        );
+                        ui.selectable_value(
+                            &mut self.mut_pick_mode,
+                            MutPickMode::SingleBase,
+                            "🔤 按单个碱基 (A/C/G/T)",
+                        );
+                        if self.mut_pick_mode == MutPickMode::AminoAcid && total_codons > 0 {
+                            let mut cur_codon_1 = self
+                                .selected_mut_pos
+                                .map(|p| ((p.saturating_sub(1)) / 3 + 1).clamp(1, total_codons))
+                                .unwrap_or(1);
+                            ui.separator();
+                            ui.label(RichText::new("氨基酸位点 #").size(11.4).color(muted));
+                            if ui
+                                .add(egui::DragValue::new(&mut cur_codon_1).range(1..=total_codons))
+                                .changed()
+                            {
+                                self.selected_mut_pos = Some((cur_codon_1 - 1) * 3 + 1);
+                                self.selected_target_codon.clear();
                             }
+                        }
+                    });
 
-                            theme::chip(
-                                ui,
-                                &format!("c.{}{}>{}", mp, wt_ch, self.selected_mut_base),
-                                BAD_BG,
-                                BAD_FG,
-                            );
-                            ui.label(RichText::new("突变为:").size(11.5).color(muted));
-                            for b in ['A', 'C', 'G', 'T'] {
-                                let enabled = b != wt_ch;
-                                let selected = self.selected_mut_base == b;
-                                ui.add_enabled_ui(enabled, |ui| {
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            RichText::new(b.to_string()).monospace().strong(),
-                                        )
-                                        .clicked()
+                    ui.add_space(4.0);
+                    match self.mut_pick_mode {
+                        MutPickMode::AminoAcid => {
+                            let mp = self
+                                .selected_mut_pos
+                                .filter(|&p| p >= 1 && p <= cds_len)
+                                .unwrap_or(1);
+                            let c_idx = ((mp - 1) / 3).min(total_codons.saturating_sub(1));
+                            let codon_pos = c_idx + 1;
+                            let c_start = c_idx * 3;
+                            if c_start + 3 <= cds_len {
+                                let wt_c = String::from_utf8_lossy(&cds_bytes[c_start..c_start + 3])
+                                    .to_ascii_uppercase();
+                                let wt_aa1 = codon_aa1(&wt_c);
+                                let wt_aa3 = codon_aa3(&wt_c);
+                                let wt_zh = aa_info_by_1(wt_aa1).map(|x| x.2).unwrap_or("未知");
+                                let wt_prop = aa_property_zh(wt_aa1);
+
+                                // Category filter pills
+                                let cats: [(usize, &str, &str); 6] = [
+                                    (0, "全部", ""),
+                                    (1, "疏水/非极性", "疏水/非极性"),
+                                    (2, "极性不带电", "极性不带电"),
+                                    (3, "碱性(正电)", "碱性(正电)"),
+                                    (4, "酸性(负电)", "酸性(负电)"),
+                                    (5, "终止密码子", "终止密码子"),
+                                ];
+                                ui.horizontal_wrapped(|ui| {
+                                    theme::chip(
+                                        ui,
+                                        &format!(
+                                            "当前 #{}: {} ({} · {}) · {} [{}]",
+                                            codon_pos, wt_aa3, wt_aa1, wt_zh, wt_c, wt_prop
+                                        ),
+                                        OK_BG,
+                                        OK_FG,
+                                    );
+                                    ui.label(RichText::new("筛选类型:").size(11.2).color(muted));
+                                    for (cid, label, _) in cats {
+                                        if ui
+                                            .selectable_label(self.aa_prop_filter == cid, label)
+                                            .clicked()
+                                        {
+                                            self.aa_prop_filter = cid;
+                                            self.selected_target_codon.clear();
+                                        }
+                                    }
+                                });
+
+                                let prop_name = cats[self.aa_prop_filter.min(5)].2;
+                                let filtered_aas: Vec<(char, &'static str, &'static str, &'static str)> =
+                                    ALL_AMINO_ACIDS
+                                        .iter()
+                                        .copied()
+                                        .filter(|&(a1, _, _, prop)| {
+                                            a1 != wt_aa1 && (prop_name.is_empty() || prop == prop_name)
+                                        })
+                                        .collect();
+
+                                if !filtered_aas.iter().any(|x| x.0 == self.selected_target_aa) {
+                                    if let Some(first) = filtered_aas.first() {
+                                        self.selected_target_aa = first.0;
+                                        self.selected_target_codon.clear();
+                                    }
+                                }
+
+                                let tgt_info = aa_info_by_1(self.selected_target_aa)
+                                    .unwrap_or(('A', "Ala", "丙氨酸", "疏水/非极性"));
+                                let best_pair = choose_best_codon_for_aa(&wt_c, tgt_info.0);
+                                let syn_codons = codons_for_aa1(tgt_info.0);
+                                let chosen_codon = if !self.selected_target_codon.is_empty()
+                                    && syn_codons.contains(&self.selected_target_codon.as_str())
+                                {
+                                    self.selected_target_codon.clone()
+                                } else {
+                                    best_pair
+                                        .map(|(c, _)| c.to_string())
+                                        .unwrap_or_else(|| wt_c.clone())
+                                };
+                                let wb = wt_c.as_bytes();
+                                let cb = chosen_codon.as_bytes();
+                                let n_changes = (0..3).filter(|&i| wb[i] != cb[i]).count();
+
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("目标氨基酸:").size(11.5).color(muted));
+                                    let sel_lbl = format!(
+                                        "{} ({}) · {} [{}] · {} ({}bp)",
+                                        tgt_info.1,
+                                        tgt_info.0,
+                                        tgt_info.2,
+                                        tgt_info.3,
+                                        chosen_codon,
+                                        n_changes
+                                    );
+                                    egui::ComboBox::from_id_salt("mut_target_aa_cb")
+                                        .selected_text(sel_lbl)
+                                        .width(280.0)
+                                        .show_ui(ui, |ui| {
+                                            for &(a1, a3, zh_n, prop) in &filtered_aas {
+                                                let hint_c = choose_best_codon_for_aa(&wt_c, a1)
+                                                    .map(|(c, d)| format!("{} ({}bp)", c, d))
+                                                    .unwrap_or_default();
+                                                let lbl = format!(
+                                                    "{} ({}) · {} [{}] — {}",
+                                                    a3, a1, zh_n, prop, hint_c
+                                                );
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.selected_target_aa,
+                                                        a1,
+                                                        lbl,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.selected_target_codon.clear();
+                                                }
+                                            }
+                                        });
+
+                                    ui.label(RichText::new("密码子:").size(11.5).color(muted));
+                                    egui::ComboBox::from_id_salt("mut_target_codon_cb")
+                                        .selected_text(format!("{} ({}bp)", chosen_codon, n_changes))
+                                        .width(120.0)
+                                        .show_ui(ui, |ui| {
+                                            for &c in syn_codons {
+                                                let c_b = c.as_bytes();
+                                                let hd = (0..3).filter(|&i| wb[i] != c_b[i]).count();
+                                                let tag = if best_pair.map(|(bc, _)| bc) == Some(c) {
+                                                    format!("{} ★ ({}bp)", c, hd)
+                                                } else {
+                                                    format!("{} ({}bp)", c, hd)
+                                                };
+                                                if ui
+                                                    .selectable_label(chosen_codon == c, tag)
+                                                    .clicked()
+                                                {
+                                                    self.selected_target_codon = c.to_string();
+                                                }
+                                            }
+                                        });
+
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "p.{}{}{} ({}→{} · {} bp) [{}→{}]",
+                                            wt_aa3,
+                                            codon_pos,
+                                            tgt_info.1,
+                                            wt_c,
+                                            chosen_codon,
+                                            n_changes,
+                                            wt_prop,
+                                            tgt_info.3
+                                        ))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(if dark {
+                                            Color32::from_rgb(248, 194, 130)
+                                        } else {
+                                            Color32::from_rgb(156, 74, 14)
+                                        }),
+                                    );
+
+                                    let mut_tag = format!(
+                                        "p.{}{}{}({})",
+                                        wt_aa3, codon_pos, tgt_info.1, chosen_codon
+                                    );
+                                    if theme::mini_btn(ui, "➕ 填入位点框", dark).clicked() {
+                                        if self.muts_input.trim().is_empty() {
+                                            self.muts_input = mut_tag.clone();
+                                        } else if !self.muts_input.contains(&mut_tag) {
+                                            self.muts_input =
+                                                format!("{}, {}", self.muts_input.trim(), mut_tag);
+                                        }
+                                    }
+                                    if theme::mini_btn(ui, "⚡ 一键自动生成引物", dark).clicked()
+                                        && !self.busy
                                     {
-                                        self.selected_mut_base = b;
+                                        self.muts_input = mut_tag.clone();
+                                        if prev.from_custom_cds {
+                                            actions.push(MutAction::RunMutateCustomCds {
+                                                name: prev.gene.clone(),
+                                                tx: prev.tx.clone(),
+                                                cds: prev.cds_seq.clone(),
+                                                muts: mut_tag,
+                                            });
+                                        } else {
+                                            actions.push(MutAction::RunMutate {
+                                                gid: prev.gene.clone(),
+                                                muts: mut_tag,
+                                                tx: prev.tx.clone(),
+                                            });
+                                        }
                                     }
                                 });
                             }
-                            if !aa_preview.is_empty() {
-                                ui.label(RichText::new(aa_preview).size(11.5).strong().color(if dark {
-                                    Color32::from_rgb(248, 194, 130)
-                                } else {
-                                    Color32::from_rgb(156, 74, 14)
-                                }));
-                            }
-
-                            let mut_tag = format!("{}{}>{}", mp, wt_ch, self.selected_mut_base);
-                            if theme::mini_btn(ui, "➕ 填入位点框", dark).clicked() {
-                                if self.muts_input.trim().is_empty() {
-                                    self.muts_input = mut_tag.clone();
-                                } else if !self.muts_input.contains(&mut_tag) {
-                                    self.muts_input = format!("{}, {}", self.muts_input.trim(), mut_tag);
-                                }
-                            }
-                            if theme::mini_btn(ui, "⚡ 一键自动生成引物", dark).clicked() && !self.busy {
-                                self.muts_input = mut_tag.clone();
-                                if prev.from_custom_cds {
-                                    actions.push(MutAction::RunMutateCustomCds {
-                                        name: prev.gene.clone(),
-                                        tx: prev.tx.clone(),
-                                        cds: prev.cds_seq.clone(),
-                                        muts: mut_tag,
-                                    });
-                                } else {
-                                    actions.push(MutAction::RunMutate {
-                                        gid: prev.gene.clone(),
-                                        muts: mut_tag,
-                                        tx: prev.tx.clone(),
-                                    });
-                                }
-                            }
-                        } else {
-                            ui.label(
-                                RichText::new("切换到「🎯 点击选点突变位点」并在上方序列点击任意碱基，即可实时对照密码子/氨基酸变化并一键自动生成引物。")
-                                    .size(11.5)
-                                    .color(muted),
-                            );
                         }
-                    });
+                        MutPickMode::SingleBase => {
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(mp) =
+                                    self.selected_mut_pos.filter(|&p| p >= 1 && p <= cds_len)
+                                {
+                                    let wt_ch = cds_bytes[mp - 1] as char;
+                                    let c_idx = (mp - 1) / 3;
+                                    let c_off = (mp - 1) % 3;
+                                    let c_start = c_idx * 3;
+                                    let mut aa_preview = String::new();
+                                    if c_start + 3 <= cds_len {
+                                        let wt_c =
+                                            String::from_utf8_lossy(&cds_bytes[c_start..c_start + 3])
+                                                .into_owned();
+                                        let mut mb = cds_bytes[c_start..c_start + 3].to_vec();
+                                        mb[c_off] = self.selected_mut_base as u8;
+                                        let mut_c = String::from_utf8_lossy(&mb).into_owned();
+                                        let waa3 = codon_aa3(&wt_c);
+                                        let maa3 = codon_aa3(&mut_c);
+                                        let waa1 = codon_aa1(&wt_c);
+                                        let maa1 = codon_aa1(&mut_c);
+                                        aa_preview = format!(
+                                            "aa #{} : {} ({}) → {} ({}) [{}→{}]",
+                                            c_idx + 1,
+                                            waa3,
+                                            wt_c,
+                                            maa3,
+                                            mut_c,
+                                            aa_property_zh(waa1),
+                                            aa_property_zh(maa1)
+                                        );
+                                    }
+
+                                    theme::chip(
+                                        ui,
+                                        &format!("c.{}{}>{}", mp, wt_ch, self.selected_mut_base),
+                                        BAD_BG,
+                                        BAD_FG,
+                                    );
+                                    ui.label(RichText::new("突变为:").size(11.5).color(muted));
+                                    for b in ['A', 'C', 'G', 'T'] {
+                                        let enabled = b != wt_ch;
+                                        let selected = self.selected_mut_base == b;
+                                        ui.add_enabled_ui(enabled, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    selected,
+                                                    RichText::new(b.to_string()).monospace().strong(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.selected_mut_base = b;
+                                            }
+                                        });
+                                    }
+                                    if !aa_preview.is_empty() {
+                                        ui.label(RichText::new(aa_preview).size(11.5).strong().color(
+                                            if dark {
+                                                Color32::from_rgb(248, 194, 130)
+                                            } else {
+                                                Color32::from_rgb(156, 74, 14)
+                                            },
+                                        ));
+                                    }
+
+                                    let mut_tag =
+                                        format!("{}{}>{}", mp, wt_ch, self.selected_mut_base);
+                                    if theme::mini_btn(ui, "➕ 填入位点框", dark).clicked() {
+                                        if self.muts_input.trim().is_empty() {
+                                            self.muts_input = mut_tag.clone();
+                                        } else if !self.muts_input.contains(&mut_tag) {
+                                            self.muts_input = format!(
+                                                "{}, {}",
+                                                self.muts_input.trim(),
+                                                mut_tag
+                                            );
+                                        }
+                                    }
+                                    if theme::mini_btn(ui, "⚡ 一键自动生成引物", dark).clicked()
+                                        && !self.busy
+                                    {
+                                        self.muts_input = mut_tag.clone();
+                                        if prev.from_custom_cds {
+                                            actions.push(MutAction::RunMutateCustomCds {
+                                                name: prev.gene.clone(),
+                                                tx: prev.tx.clone(),
+                                                cds: prev.cds_seq.clone(),
+                                                muts: mut_tag,
+                                            });
+                                        } else {
+                                            actions.push(MutAction::RunMutate {
+                                                gid: prev.gene.clone(),
+                                                muts: mut_tag,
+                                                tx: prev.tx.clone(),
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new("切换到「🎯 点击选点突变位点」并在上方序列点击任意碱基，即可实时对照密码子/氨基酸变化并一键自动生成引物。")
+                                            .size(11.5)
+                                            .color(muted),
+                                    );
+                                }
+                            });
+                        }
+                    }
                 });
 
             // 5. Manually Pulled Primers List (with Primer DB Action Menus)
@@ -2603,71 +2834,4 @@ fn build_mut_flow_edges(item: &MutItem) -> Vec<FlowEdge> {
     edges
 }
 
-fn render_mut_schematic_only_card(
-    ctx: &egui::Context,
-    ui: &mut egui::Ui,
-    card: &mut MutCardState,
-    dark: bool,
-    actions: &mut Vec<MutAction>,
-) {
-    theme::card_frame(dark).show(ui, |ui| {
-        let gene_name = card.result.gene.clone();
-        ui.horizontal_wrapped(|ui| {
-            let r = &card.result;
-            ui.label(
-                RichText::new(format!("📊 {} 点突变位置图示", r.gene))
-                    .size(15.0)
-                    .strong()
-                    .color(if dark { Color32::WHITE } else { NAVY }),
-            );
-            theme::chip(ui, "等长重叠", OK_BG, OK_FG);
-            theme::chip(ui, &r.tx, MK_BG, MK_FG);
-            theme::chip(ui, &format!("{} 个位点", r.items.len()), IGN_BG, IGN_FG);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !r.svg.is_empty() {
-                    if theme::mini_btn(ui, "存 PNG", dark).clicked() {
-                        actions.push(MutAction::SavePng {
-                            filename: format!("{}_点突变_模式图.png", r.gene),
-                            svg: r.svg.clone(),
-                        });
-                    }
-                    if theme::mini_btn(ui, "存 SVG", dark).clicked() {
-                        actions.push(MutAction::SaveSvg {
-                            filename: format!("{}_点突变_模式图.svg", r.gene),
-                            svg: r.svg.clone(),
-                        });
-                    }
-                }
-            });
-        });
-
-        ui.add_space(6.0);
-        ui.separator();
-
-        if let Some(tex) = card.ensure_texture(ctx) {
-            let size = tex.size_vec2();
-            let display_w = ui.available_width().clamp(200.0, 1120.0);
-            let display_h = if size.x > 0.0 {
-                display_w * (size.y / size.x)
-            } else {
-                220.0
-            };
-            ui.add_space(6.0);
-            let resp = ui
-                .add(
-                    egui::Image::new((tex.id(), egui::vec2(display_w, display_h)))
-                        .corner_radius(CornerRadius::same(6))
-                        .sense(egui::Sense::click()),
-                )
-                .on_hover_text("点击放大查看点突变位置图示");
-            if resp.clicked() {
-                actions.push(MutAction::ZoomSvg {
-                    title: format!("{} 点突变位置图示", gene_name),
-                    texture: tex.clone(),
-                });
-            }
-            ui.add_space(4.0);
-        }
-    });
-}

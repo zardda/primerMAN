@@ -6,10 +6,106 @@ use crate::model::database::{DatabasePrimer, OrderOligoRow};
 use crate::model::iupac::sanitize_dna;
 use crate::model::oligo::OligoRecord;
 use crate::model::primer::PrimerStrand;
+use crate::model::whiteboard::{CardAnnotation, CardColor, CardKind, WhiteboardCard};
 use crate::ui::app::{PrimerManApp, WorkspaceTab};
 use crate::ui::oligo_ui::OligoSubTab;
+use crate::ui::whiteboard_ui::WhiteboardViewMode;
 use crate::ui::tr;
 use eframe::egui;
+
+fn send_db_primers_to_whiteboard(app: &mut PrimerManApp, indices: &[usize], jump: bool) {
+    let set_name = app.db_store.active_set().name.clone();
+    let primers: Vec<DatabasePrimer> = indices
+        .iter()
+        .filter_map(|&i| app.db_store.active_set().primers.get(i).cloned())
+        .collect();
+    if primers.is_empty() {
+        return;
+    }
+
+    let tm_params = app.oligo_tools.tm_params.clone();
+    let base_y = app
+        .whiteboard
+        .doc
+        .cards
+        .iter()
+        .map(|c| c.y + c.height)
+        .fold(40.0_f32, f32::max)
+        + if app.whiteboard.doc.cards.is_empty() { 0.0 } else { 40.0 };
+
+    let cols = 3usize;
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    let mut first_id: Option<String> = None;
+
+    for p in primers {
+        let dup = app.whiteboard.doc.cards.iter().any(|c| {
+            c.kind == CardKind::Primer
+                && c.title == p.name
+                && c.sequence.eq_ignore_ascii_case(&p.sequence)
+        });
+        if dup {
+            skipped += 1;
+            continue;
+        }
+        let col = added % cols;
+        let row = added / cols;
+        let x = 40.0 + (col as f32) * 360.0;
+        let y = base_y + (row as f32) * 255.0;
+        let id = app.whiteboard.doc.alloc_card_id();
+        let tm_r = calc_oligo_tm(&p.sequence, &tm_params);
+        let mut card = WhiteboardCard::new(id.clone(), CardKind::Primer, p.name.clone(), x, y);
+        card.strand = Some(p.strand);
+        card.color_tag = if p.strand == PrimerStrand::Sense {
+            CardColor::Blue
+        } else {
+            CardColor::Purple
+        };
+        card.sequence = p.sequence.clone();
+        card.annotation = CardAnnotation {
+            purpose: if p.notes.trim().is_empty() {
+                format!("From DB: {}", set_name)
+            } else {
+                p.notes.clone()
+            },
+            annealing_temp: format!("{:.1} °C", tm_r.thermo_tm),
+            mutation_note: String::new(),
+        };
+        card.body = format!(
+            "DB: {} | {} nt | GC {:.1}% | Tm {:.1}°C | {}",
+            set_name,
+            p.sequence.len(),
+            tm_r.gc_pct,
+            tm_r.thermo_tm,
+            p.purification
+        );
+        if first_id.is_none() {
+            first_id = Some(id);
+        }
+        app.whiteboard.doc.cards.push(card);
+        added += 1;
+    }
+
+    if added > 0 {
+        app.whiteboard.doc.dirty = true;
+        if let Some(fid) = first_id {
+            app.whiteboard.selected_card_id = Some(fid);
+        }
+    }
+    if jump {
+        app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+        app.active_tab = WorkspaceTab::Whiteboard;
+    }
+    let msg = if skipped > 0 {
+        format!(
+            "已导入 {} 条引物到白板画布（跳过 {} 条重复）",
+            added, skipped
+        )
+    } else {
+        format!("已导入 {} 条引物到白板画布", added)
+    };
+    app.set_status(msg, false);
+}
 
 fn send_db_primer_to_oligo_tools(
     app: &mut PrimerManApp,
@@ -329,6 +425,35 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                 false,
             );
         }
+        if ui
+            .add_enabled(
+                has_primers,
+                egui::Button::new(tr(zh, "📌 Selected -> Whiteboard", "📌 选中导入白板")),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Send selected primer (or first primer) to Whiteboard Canvas as a Primer card",
+                "将当前选中引物（默认首条）导入白板画布作为引物卡片",
+            ))
+            .clicked()
+        {
+            send_db_primers_to_whiteboard(app, &[target_idx], true);
+        }
+        if ui
+            .add_enabled(
+                has_primers,
+                egui::Button::new(tr(zh, "📌 All -> Whiteboard", "📌 整组导入白板")),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Send all primers in this database set to Whiteboard Canvas",
+                "将当前引物库全部引物去重导入白板画布",
+            ))
+            .clicked()
+        {
+            let all_idx: Vec<usize> = (0..app.db_store.active_set().primers.len()).collect();
+            send_db_primers_to_whiteboard(app, &all_idx, true);
+        }
     });
 
     ui.separator();
@@ -337,6 +462,7 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
     let mut edit_idx = None;
     let mut analyze_req: Option<(usize, OligoSubTab)> = None;
     let mut set_p2_idx: Option<usize> = None;
+    let mut wb_idx: Option<usize> = None;
     let tm_params_snap = app.oligo_tools.tm_params.clone();
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         let primers = &app.db_store.active_set().primers;
@@ -390,6 +516,13 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                     if ui.small_button("→P2").on_hover_text("设为引物 2（用于双引物互补）").clicked() {
                         set_p2_idx = Some(i);
                     }
+                    if ui
+                        .small_button(tr(zh, "WB", "白板"))
+                        .on_hover_text(tr(zh, "Send primer to Whiteboard Canvas", "将该条引物导入白板画布"))
+                        .clicked()
+                    {
+                        wb_idx = Some(i);
+                    }
                     if ui.small_button("Edit").clicked() {
                         edit_idx = Some(i);
                     }
@@ -411,6 +544,10 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
             app.oligo_tools.primer2 = p.sequence;
             app.set_status(format!("已将 '{}' 设为引物 2（用于双引物互补）", p.name), false);
         }
+    }
+    if let Some(i) = wb_idx {
+        app.db_selected_primer_idx = Some(i);
+        send_db_primers_to_whiteboard(app, &[i], true);
     }
 
     if let Some(i) = edit_idx {

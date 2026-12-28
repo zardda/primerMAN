@@ -106,6 +106,115 @@ pub fn aa_property_zh(aa1: char) -> &'static str {
     }
 }
 
+pub const ALL_AMINO_ACIDS: [(char, &str, &str, &str); 21] = [
+    // Hydrophobic / Non-polar
+    ('A', "Ala", "丙氨酸", "疏水/非极性"),
+    ('V', "Val", "缬氨酸", "疏水/非极性"),
+    ('L', "Leu", "亮氨酸", "疏水/非极性"),
+    ('I', "Ile", "异亮氨酸", "疏水/非极性"),
+    ('M', "Met", "甲硫氨酸", "疏水/非极性"),
+    ('F', "Phe", "苯丙氨酸", "疏水/非极性"),
+    ('W', "Trp", "色氨酸", "疏水/非极性"),
+    ('P', "Pro", "脯氨酸", "疏水/非极性"),
+    // Polar uncharged
+    ('G', "Gly", "甘氨酸", "极性不带电"),
+    ('S', "Ser", "丝氨酸", "极性不带电"),
+    ('T', "Thr", "苏氨酸", "极性不带电"),
+    ('C', "Cys", "半胱氨酸", "极性不带电"),
+    ('Y', "Tyr", "酪氨酸", "极性不带电"),
+    ('N', "Asn", "天冬酰胺", "极性不带电"),
+    ('Q', "Gln", "谷氨酰胺", "极性不带电"),
+    // Basic (positive)
+    ('K', "Lys", "赖氨酸", "碱性(正电)"),
+    ('R', "Arg", "精氨酸", "碱性(正电)"),
+    ('H', "His", "组氨酸", "碱性(正电)"),
+    // Acidic (negative)
+    ('D', "Asp", "天冬氨酸", "酸性(负电)"),
+    ('E', "Glu", "谷氨酸", "酸性(负电)"),
+    // Stop
+    ('*', "Stop", "终止密码子", "终止密码子"),
+];
+
+pub fn aa_info_by_1(aa1: char) -> Option<(char, &'static str, &'static str, &'static str)> {
+    let u = aa1.to_ascii_uppercase();
+    ALL_AMINO_ACIDS.iter().copied().find(|x| x.0 == u)
+}
+
+pub fn aa_token_to_aa1(tok: &str) -> Option<char> {
+    let t = tok.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t == "*" {
+        return Some('*');
+    }
+    let up = t.to_ascii_uppercase();
+    if up == "STOP" || up == "TER" {
+        return Some('*');
+    }
+    if up.len() == 1 {
+        let ch = up.chars().next()?;
+        return ALL_AMINO_ACIDS.iter().find(|x| x.0 == ch).map(|x| x.0);
+    }
+    if up.len() == 3 {
+        return ALL_AMINO_ACIDS
+            .iter()
+            .find(|x| x.1.eq_ignore_ascii_case(t))
+            .map(|x| x.0);
+    }
+    None
+}
+
+/// All synonymous codons for a given 1-letter amino acid (ordered by preferred eukaryotic usage).
+pub fn codons_for_aa1(aa1: char) -> &'static [&'static str] {
+    match aa1.to_ascii_uppercase() {
+        'A' => &["GCC", "GCT", "GCA", "GCG"],
+        'R' => &["CGC", "AGA", "CGT", "AGG", "CGG", "CGA"],
+        'N' => &["AAC", "AAT"],
+        'D' => &["GAC", "GAT"],
+        'C' => &["TGC", "TGT"],
+        'Q' => &["CAG", "CAA"],
+        'E' => &["GAG", "GAA"],
+        'G' => &["GGC", "GGT", "GGA", "GGG"],
+        'H' => &["CAC", "CAT"],
+        'I' => &["ATC", "ATT", "ATA"],
+        'L' => &["CTG", "CTC", "CTT", "TTG", "TTA", "CTA"],
+        'K' => &["AAG", "AAA"],
+        'M' => &["ATG"],
+        'F' => &["TTC", "TTT"],
+        'P' => &["CCC", "CCT", "CCA", "CCG"],
+        'S' => &["TCC", "TCT", "AGC", "AGT", "TCG", "TCA"],
+        'T' => &["ACC", "ACT", "ACA", "ACG"],
+        'W' => &["TGG"],
+        'Y' => &["TAC", "TAT"],
+        'V' => &["GTC", "GTG", "GTT", "GTA"],
+        '*' => &["TAA", "TGA", "TAG"],
+        _ => &[],
+    }
+}
+
+/// Pick the synonymous codon for `target_aa1` requiring the fewest nucleotide changes from `wt_codon`
+/// (excluding `wt_codon` itself), breaking ties by preferred codon order.
+pub fn choose_best_codon_for_aa(wt_codon: &str, target_aa1: char) -> Option<(&'static str, usize)> {
+    let wt = wt_codon.to_ascii_uppercase();
+    let wb = wt.as_bytes();
+    if wb.len() != 3 {
+        return None;
+    }
+    let mut best: Option<(&'static str, usize)> = None;
+    for &c in codons_for_aa1(target_aa1) {
+        if c == wt {
+            continue;
+        }
+        let cb = c.as_bytes();
+        let hd = (0..3).filter(|&i| cb[i] != wb[i]).count();
+        if best.map(|(_, bhd)| hd < bhd).unwrap_or(true) {
+            best = Some((c, hd));
+        }
+    }
+    best
+}
+
 pub fn translate_cds_1letter(cds: &[u8]) -> String {
     let mut out = String::with_capacity(cds.len() / 3);
     for chunk in cds.chunks_exact(3) {
@@ -128,6 +237,8 @@ pub struct CodonComparison {
     pub is_mutated: bool,
     pub mut_offset_in_codon: Option<usize>,
     #[serde(default)]
+    pub mut_offsets_in_codon: Vec<usize>,
+    #[serde(default)]
     pub primer_f_bases: [Option<char>; 3],
     #[serde(default)]
     pub primer_r_comp_bases: [Option<char>; 3],
@@ -135,6 +246,16 @@ pub struct CodonComparison {
     pub primer_f_pos: [Option<usize>; 3],
     #[serde(default)]
     pub primer_mismatch_cds: [bool; 3],
+}
+
+impl CodonComparison {
+    pub fn is_base_mutated(&self, offset: usize) -> bool {
+        if !self.mut_offsets_in_codon.is_empty() {
+            self.mut_offsets_in_codon.contains(&offset)
+        } else {
+            self.mut_offset_in_codon == Some(offset)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +297,10 @@ pub struct AaChange {
     pub kind: String,
 }
 
+fn default_one() -> usize {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverlapPair {
     pub seq_f: String,
@@ -197,6 +322,8 @@ pub struct OverlapPair {
     pub mark_r: String,
     pub mut_idx_f: usize,
     pub mut_idx_r: usize,
+    #[serde(default = "default_one")]
+    pub mut_span_len: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -344,50 +471,299 @@ fn build_cds_map(ds: &GenomeDataset, g: &Gene, tid: &str) -> Result<CdsMap> {
     })
 }
 
-struct ParsedMut {
+enum ParsedMut {
+    BaseSub {
+        pos: usize,
+        wt: Option<char>,
+        mut_base: char,
+    },
+    AaSub {
+        codon_pos: usize,
+        wt_aa1: Option<char>,
+        target_aa1: char,
+        forced_codon: Option<String>,
+    },
+}
+
+struct ResolvedMut {
     pos: usize,
-    wt: Option<char>,
-    mut_base: char,
+    span_len: usize,
+    wt_subseq: String,
+    mut_subseq: String,
+    mut_tag: String,
+    aa: AaChange,
 }
 
 fn parse_mutations(raw: &str) -> Result<Vec<ParsedMut>> {
-    let re1 = Regex::new(r"^(\d+)([ACGTacgt])\s*(?:>|->|→|/)\s*([ACGTacgt])$").unwrap();
-    let re2 = Regex::new(r"^(\d+)([ACGTacgt])$").unwrap();
+    let re_base1 = Regex::new(r"^(\d+)([ACGTacgt])\s*(?:>|->|→|/)\s*([ACGTacgt])$").unwrap();
+    let re_base2 = Regex::new(r"^(\d+)([ACGTacgt])$").unwrap();
+    let re_aa_arrow = Regex::new(
+        r"(?i)^(?:aa|codon)\s*(\d+)\s*(?:>|->|→|/)\s*([A-Za-z]{1,4}|\*)(?:\(([ACGTUacgtu]{3})\))?$",
+    )
+    .unwrap();
+    let re_aa3 = Regex::new(
+        r"(?i)^([A-Za-z]{3}|Stop|Ter|\*)(\d+)(?:>|->|→|/)?([A-Za-z]{3}|Stop|Ter|\*)(?:\(([ACGTUacgtu]{3})\))?$",
+    )
+    .unwrap();
+    let re_aa1 = Regex::new(
+        r"(?i)^([A-Za-z\*])(\d+)(?:>|->|→|/)?([A-Za-z\*])(?:\(([ACGTUacgtu]{3})\))?$",
+    )
+    .unwrap();
+
     let tokens: Vec<&str> = raw
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '，' | '；'))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
     if tokens.is_empty() {
-        bail!("请先输入 CDS 点突变位点（例如：125C>G 或 125G）");
+        bail!("请先输入 CDS 点突变位点或氨基酸突变（例如：125C>G、p.Ala42Lys、A42K 或 Q50*）");
     }
     let mut out = Vec::new();
     for tok in tokens {
-        let t = if tok.len() >= 2 && tok[..2].eq_ignore_ascii_case("c.") {
+        let is_p_prefix = tok.len() >= 2 && tok[..2].eq_ignore_ascii_case("p.");
+        let t = if tok.len() >= 2
+            && (tok[..2].eq_ignore_ascii_case("c.") || tok[..2].eq_ignore_ascii_case("p."))
+        {
             &tok[2..]
         } else {
             tok
         };
-        if let Some(cap) = re1.captures(t) {
-            out.push(ParsedMut {
-                pos: cap[1].parse()?,
-                wt: Some(cap[2].to_ascii_uppercase().chars().next().unwrap()),
-                mut_base: cap[3].to_ascii_uppercase().chars().next().unwrap(),
-            });
-        } else if let Some(cap) = re2.captures(t) {
-            out.push(ParsedMut {
-                pos: cap[1].parse()?,
-                wt: None,
-                mut_base: cap[2].to_ascii_uppercase().chars().next().unwrap(),
-            });
-        } else {
-            bail!(
-                "无法识别突变格式「{}」（支持 125C>G 或简写 125G，当前版本仅支持单点突变）",
-                tok
-            );
+        if !is_p_prefix {
+            if let Some(cap) = re_base1.captures(t) {
+                out.push(ParsedMut::BaseSub {
+                    pos: cap[1].parse()?,
+                    wt: Some(cap[2].to_ascii_uppercase().chars().next().unwrap()),
+                    mut_base: cap[3].to_ascii_uppercase().chars().next().unwrap(),
+                });
+                continue;
+            }
+            if let Some(cap) = re_base2.captures(t) {
+                out.push(ParsedMut::BaseSub {
+                    pos: cap[1].parse()?,
+                    wt: None,
+                    mut_base: cap[2].to_ascii_uppercase().chars().next().unwrap(),
+                });
+                continue;
+            }
         }
+        if let Some(cap) = re_aa_arrow.captures(t) {
+            let codon_pos: usize = cap[1].parse()?;
+            let Some(target_aa1) = aa_token_to_aa1(&cap[2]) else {
+                bail!("无法识别目标氨基酸「{}」", &cap[2]);
+            };
+            let forced_codon = cap
+                .get(3)
+                .map(|m| m.as_str().to_ascii_uppercase().replace('U', "T"));
+            out.push(ParsedMut::AaSub {
+                codon_pos,
+                wt_aa1: None,
+                target_aa1,
+                forced_codon,
+            });
+            continue;
+        }
+        if let Some(cap) = re_aa3.captures(t) {
+            let wt_aa1 = aa_token_to_aa1(&cap[1]);
+            let target_aa1 = aa_token_to_aa1(&cap[3]);
+            if let (Some(w), Some(tgt)) = (wt_aa1, target_aa1) {
+                let codon_pos: usize = cap[2].parse()?;
+                let forced_codon = cap
+                    .get(4)
+                    .map(|m| m.as_str().to_ascii_uppercase().replace('U', "T"));
+                out.push(ParsedMut::AaSub {
+                    codon_pos,
+                    wt_aa1: Some(w),
+                    target_aa1: tgt,
+                    forced_codon,
+                });
+                continue;
+            }
+        }
+        if let Some(cap) = re_aa1.captures(t) {
+            let wt_aa1 = aa_token_to_aa1(&cap[1]);
+            let target_aa1 = aa_token_to_aa1(&cap[3]);
+            if let (Some(w), Some(tgt)) = (wt_aa1, target_aa1) {
+                let codon_pos: usize = cap[2].parse()?;
+                let forced_codon = cap
+                    .get(4)
+                    .map(|m| m.as_str().to_ascii_uppercase().replace('U', "T"));
+                out.push(ParsedMut::AaSub {
+                    codon_pos,
+                    wt_aa1: Some(w),
+                    target_aa1: tgt,
+                    forced_codon,
+                });
+                continue;
+            }
+        }
+        bail!(
+            "无法识别突变格式「{}」（支持核苷酸如 125C>G / 125G，或氨基酸如 p.Ala42Lys / A42K / Q50* / p.Ala42Lys(AAG)）",
+            tok
+        );
     }
     Ok(out)
+}
+
+fn resolve_parsed_mut(cds_seq: &[u8], m: &ParsedMut, tx_name: &str) -> Result<ResolvedMut> {
+    match m {
+        ParsedMut::BaseSub { pos, wt, mut_base } => {
+            let pos = *pos;
+            if pos < 1 || pos > cds_seq.len() {
+                bail!(
+                    "突变位点 {} 超出 {} 的 CDS 长度范围（1–{} bp）",
+                    pos,
+                    tx_name,
+                    cds_seq.len()
+                );
+            }
+            let wt_base = cds_seq[pos - 1] as char;
+            if let Some(expected_wt) = wt {
+                if *expected_wt != wt_base {
+                    bail!(
+                        "第 {} 位参考碱基校验失败：{} 实际为 {}（你输入了 {}>{}），请核对序列或位点",
+                        pos, tx_name, wt_base, expected_wt, mut_base
+                    );
+                }
+            }
+            if *mut_base == wt_base {
+                bail!("第 {} 位原本就是 {}，没有发生突变", pos, wt_base);
+            }
+            let aa = aa_change(cds_seq, pos, *mut_base);
+            Ok(ResolvedMut {
+                pos,
+                span_len: 1,
+                wt_subseq: wt_base.to_string(),
+                mut_subseq: mut_base.to_string(),
+                mut_tag: format!("c.{}{}>{}", pos, wt_base, mut_base),
+                aa,
+            })
+        }
+        ParsedMut::AaSub {
+            codon_pos,
+            wt_aa1,
+            target_aa1,
+            forced_codon,
+        } => {
+            let total_codons = cds_seq.len() / 3;
+            if *codon_pos < 1 || *codon_pos > total_codons {
+                bail!(
+                    "氨基酸位点 #{} 超出 {} 的蛋白长度范围（1–{} aa）",
+                    codon_pos,
+                    tx_name,
+                    total_codons
+                );
+            }
+            let c_start = (codon_pos - 1) * 3;
+            let wt_codon = String::from_utf8_lossy(&cds_seq[c_start..c_start + 3]).to_ascii_uppercase();
+            let actual_wt_aa1 = codon_aa1(&wt_codon);
+            let actual_wt_aa3 = codon_aa3(&wt_codon);
+            if let Some(expected) = wt_aa1 {
+                if *expected != actual_wt_aa1 {
+                    let exp3 = aa_info_by_1(*expected).map(|x| x.1).unwrap_or("?");
+                    bail!(
+                        "第 {} 位氨基酸校验失败：{} 实际为 {} ({}, {})（你输入了 {}），请核对转录本或位点",
+                        codon_pos, tx_name, actual_wt_aa3, actual_wt_aa1, wt_codon, exp3
+                    );
+                }
+            }
+            let target_aa3 = aa_info_by_1(*target_aa1).map(|x| x.1).unwrap_or("?");
+            let mut_codon = if let Some(fc) = forced_codon {
+                if codon_aa1(fc) != *target_aa1 {
+                    bail!(
+                        "指定密码子 {} 编码 {}({})，与目标氨基酸 {}({}) 不一致",
+                        fc,
+                        codon_aa3(fc),
+                        codon_aa1(fc),
+                        target_aa3,
+                        target_aa1
+                    );
+                }
+                if *fc == wt_codon {
+                    bail!("第 {} 位密码子原本就是 {}", codon_pos, wt_codon);
+                }
+                fc.clone()
+            } else if *target_aa1 == actual_wt_aa1 {
+                bail!(
+                    "第 {} 位原本就是 {} ({}, {})，请选择不同的目标氨基酸（或指定同义密码子）",
+                    codon_pos, actual_wt_aa3, actual_wt_aa1, wt_codon
+                );
+            } else {
+                let Some((best, _)) = choose_best_codon_for_aa(&wt_codon, *target_aa1) else {
+                    bail!("无法为目标氨基酸 {}({}) 选择替换密码子", target_aa3, target_aa1);
+                };
+                best.to_string()
+            };
+
+            let wb = wt_codon.as_bytes();
+            let mb = mut_codon.as_bytes();
+            let diffs: Vec<usize> = (0..3).filter(|&i| wb[i] != mb[i]).collect();
+            let first = *diffs.first().unwrap_or(&0);
+            let last = *diffs.last().unwrap_or(&first);
+            let span_len = last - first + 1;
+            let pos = c_start + first + 1;
+            let wt_subseq = wt_codon[first..=last].to_string();
+            let mut_subseq = mut_codon[first..=last].to_string();
+
+            let wt_aa_lbl = codon_aa(&wt_codon);
+            let mut_aa_lbl = codon_aa(&mut_codon);
+            let (kind, label) = if wt_aa_lbl == mut_aa_lbl {
+                (
+                    "synonymous",
+                    format!("p.{}{}=（{}→{}，同义替换）", wt_aa_lbl, codon_pos, wt_codon, mut_codon),
+                )
+            } else if mut_aa_lbl == "*" {
+                (
+                    "nonsense",
+                    format!("p.{}{}*（{}→{}，无义/终止）", wt_aa_lbl, codon_pos, wt_codon, mut_codon),
+                )
+            } else if wt_aa_lbl == "*" {
+                (
+                    "stop_loss",
+                    format!("p.*{}{}（{}→{}，终止密码子丢失）", codon_pos, mut_aa_lbl, wt_codon, mut_codon),
+                )
+            } else {
+                (
+                    "missense",
+                    format!(
+                        "p.{}{}{}（{}→{}，{} bp 替换）",
+                        wt_aa_lbl, codon_pos, mut_aa_lbl, wt_codon, mut_codon, diffs.len()
+                    ),
+                )
+            };
+
+            let mut_tag = if span_len == 1 {
+                format!("p.{}{}{} (c.{}{}>{})", actual_wt_aa3, codon_pos, target_aa3, pos, wt_subseq, mut_subseq)
+            } else {
+                format!(
+                    "p.{}{}{} (c.{}_{}{}>{})",
+                    actual_wt_aa3,
+                    codon_pos,
+                    target_aa3,
+                    pos,
+                    pos + span_len - 1,
+                    wt_subseq,
+                    mut_subseq
+                )
+            };
+
+            Ok(ResolvedMut {
+                pos,
+                span_len,
+                wt_subseq,
+                mut_subseq,
+                mut_tag,
+                aa: AaChange {
+                    codon_pos: *codon_pos,
+                    wt_codon,
+                    mut_codon,
+                    wt_aa: wt_aa_lbl.to_string(),
+                    mut_aa: mut_aa_lbl.to_string(),
+                    label,
+                    kind: kind.to_string(),
+                },
+            })
+        }
+    }
 }
 
 fn aa_change(cds_seq: &[u8], pos: usize, mut_base: char) -> AaChange {
@@ -446,12 +822,13 @@ fn aa_change(cds_seq: &[u8], pos: usize, mut_base: char) -> AaChange {
     }
 }
 
-fn highlight(seq: &str, idx: usize) -> String {
+fn highlight_span(seq: &str, idx: usize, span_len: usize) -> String {
+    let end = (idx + span_len).min(seq.len());
     format!(
         "{}[{}]{}",
         seq[..idx].to_ascii_lowercase(),
-        seq[idx..idx + 1].to_ascii_uppercase(),
-        seq[idx + 1..].to_ascii_lowercase()
+        seq[idx..end].to_ascii_uppercase(),
+        seq[end..].to_ascii_lowercase()
     )
 }
 
@@ -473,7 +850,7 @@ fn has_run_5(s: &str) -> bool {
 fn build_mut_seq_comparison(
     cds_seq: &[u8],
     pos: usize,
-    mut_base: char,
+    mut_subseq: &str,
     pair: &OverlapPair,
 ) -> Option<MutSeqComparison> {
     if pos == 0 || pos > cds_seq.len() || cds_seq.len() < 3 {
@@ -484,7 +861,9 @@ fn build_mut_seq_comparison(
     if c_idx >= total_codons {
         return None;
     }
-    let offset = (pos - 1) % 3;
+    let mut_bytes_span: Vec<u8> = mut_subseq.bytes().map(|b| b.to_ascii_uppercase()).collect();
+    let span_len = mut_bytes_span.len().max(1);
+
     let seq_f_bytes: Vec<u8> = pair.seq_f.bytes().map(|b| b.to_ascii_uppercase()).collect();
     let rev_r_bytes: Vec<u8> = pair
         .seq_r
@@ -493,15 +872,16 @@ fn build_mut_seq_comparison(
         .map(|b| b.to_ascii_uppercase())
         .collect();
     let primer_len = seq_f_bytes.len();
-    let mut_idx_f = pair.mut_idx_f.min(primer_len.saturating_sub(1));
+    // 0-based index of `pos` inside `pair.seq_f`
+    let mut_idx_f0 = pair.left_len.min(primer_len.saturating_sub(1));
 
-    let signed_start = pos as isize - mut_idx_f as isize;
-    let signed_end = pos as isize + (primer_len.saturating_sub(1 + mut_idx_f)) as isize;
+    let signed_start = pos as isize - mut_idx_f0 as isize;
+    let signed_end = pos as isize + (primer_len.saturating_sub(1 + mut_idx_f0)) as isize;
 
     let mut primer_left_overhang = String::new();
     let mut primer_right_overhang = String::new();
     for (pi, &b) in seq_f_bytes.iter().enumerate() {
-        let cds_p = pos as isize + (pi as isize - mut_idx_f as isize);
+        let cds_p = pos as isize + (pi as isize - mut_idx_f0 as isize);
         if cds_p < 1 {
             primer_left_overhang.push(b as char);
         } else if cds_p > cds_seq.len() as isize {
@@ -525,20 +905,27 @@ fn build_mut_seq_comparison(
     for ci in start_c..end_c {
         let b0 = ci * 3;
         let wt_c = String::from_utf8_lossy(&cds_seq[b0..b0 + 3]).to_ascii_uppercase();
-        let is_mut = ci == c_idx;
-        let mut_c = if is_mut {
-            let mut bytes = wt_c.as_bytes().to_vec();
-            bytes[offset] = mut_base.to_ascii_uppercase() as u8;
-            String::from_utf8_lossy(&bytes).into_owned()
-        } else {
-            wt_c.clone()
-        };
+        let wb = wt_c.as_bytes();
+        let mut mb = wb.to_vec();
+        let mut mut_offsets_in_codon = Vec::new();
+        for k in 0..3 {
+            let cds_1 = b0 + k + 1;
+            if cds_1 >= pos && cds_1 < pos + span_len {
+                let nb = mut_bytes_span[cds_1 - pos];
+                if nb != mb[k] {
+                    mb[k] = nb;
+                    mut_offsets_in_codon.push(k);
+                }
+            }
+        }
+        let is_mut = !mut_offsets_in_codon.is_empty() || ci == c_idx;
+        let mut_c = String::from_utf8_lossy(&mb).into_owned();
         let mut_c_bytes = mut_c.as_bytes();
         let wt_aa3 = codon_aa(&wt_c).to_string();
         let wt_aa1 = codon_aa1(&wt_c);
         let mut_aa3 = codon_aa(&mut_c).to_string();
         let mut_aa1 = codon_aa1(&mut_c);
-        if is_mut {
+        if ci == c_idx {
             wt_prop = aa_property_zh(wt_aa1).to_string();
             mut_prop = aa_property_zh(mut_aa1).to_string();
         }
@@ -550,7 +937,7 @@ fn build_mut_seq_comparison(
 
         for k in 0..3 {
             let cds_1 = b0 + k + 1;
-            let p_idx = mut_idx_f as isize + (cds_1 as isize - pos as isize);
+            let p_idx = mut_idx_f0 as isize + (cds_1 as isize - pos as isize);
             if p_idx >= 0 && (p_idx as usize) < primer_len {
                 let pi = p_idx as usize;
                 let fb = seq_f_bytes[pi];
@@ -576,7 +963,8 @@ fn build_mut_seq_comparison(
             mut_aa3,
             mut_aa1,
             is_mutated: is_mut,
-            mut_offset_in_codon: if is_mut { Some(offset) } else { None },
+            mut_offset_in_codon: mut_offsets_in_codon.first().copied(),
+            mut_offsets_in_codon,
             primer_f_bases,
             primer_r_comp_bases,
             primer_f_pos,
@@ -603,12 +991,13 @@ fn pick_overlap_candidates(
     ch: &[u8],
     g_pos: i64,
     strand: char,
-    mut_base: char,
+    mut_subseq: &str,
     thermo: &ThermoCalc,
     target_tm_f: f64,
     target_tm_r: f64,
 ) -> Result<(OverlapPair, Vec<OverlapPair>)> {
     let n_ch = ch.len() as i64;
+    let span_len = mut_subseq.len().max(1);
     let mut all: Vec<OverlapPair> = Vec::new();
 
     for fl_l in 10..=21usize {
@@ -618,13 +1007,13 @@ fn pick_overlap_candidates(
             }
             let (gs, ge, wt_win_bytes) = if strand == '+' {
                 let gs = g_pos - fl_l as i64;
-                let ge = g_pos + fl_r as i64;
+                let ge = g_pos + (span_len as i64 - 1) + fl_r as i64;
                 if gs < 1 || ge > n_ch {
                     continue;
                 }
                 (gs, ge, ch[(gs - 1) as usize..ge as usize].to_vec())
             } else {
-                let gs = g_pos - fl_r as i64;
+                let gs = g_pos - (span_len as i64 - 1) - fl_r as i64;
                 let ge = g_pos + fl_l as i64;
                 if gs < 1 || ge > n_ch {
                     continue;
@@ -635,7 +1024,12 @@ fn pick_overlap_candidates(
                 continue;
             }
             let wt_win = String::from_utf8(wt_win_bytes)?;
-            let seq_f = format!("{}{}{}", &wt_win[..fl_l], mut_base, &wt_win[fl_l + 1..]);
+            let seq_f = format!(
+                "{}{}{}",
+                &wt_win[..fl_l],
+                mut_subseq,
+                &wt_win[fl_l + span_len..]
+            );
             let seq_r = rc(&seq_f);
             let tm_f = thermo.tm(&seq_f);
             let wt_rc = rc(&wt_win);
@@ -672,8 +1066,8 @@ fn pick_overlap_candidates(
                 }
             }
             all.push(OverlapPair {
-                mark_f: highlight(&seq_f, fl_l),
-                mark_r: highlight(&seq_r, fl_r),
+                mark_f: highlight_span(&seq_f, fl_l, span_len),
+                mark_r: highlight_span(&seq_r, fl_r, span_len),
                 len: seq_f.len(),
                 seq_f,
                 seq_r,
@@ -690,6 +1084,7 @@ fn pick_overlap_candidates(
                 sc,
                 mut_idx_f: fl_l + 1,
                 mut_idx_r: fl_r + 1,
+                mut_span_len: span_len,
             });
         }
     }
@@ -922,39 +1317,21 @@ pub fn design_mutations_from_cds(
 
     for (idx0, m) in muts.iter().enumerate() {
         let idx = idx0 + 1;
-        let pos = m.pos;
-        if pos < 1 || pos > cds_bytes.len() {
-            bail!(
-                "突变位点 {} 超出 {} 的 CDS 长度范围（1–{} bp）",
-                pos,
-                chosen_tx,
-                cds_bytes.len()
-            );
+        let rm = resolve_parsed_mut(&cds_bytes, m, &chosen_tx)?;
+        let pos = rm.pos;
+        for (off, &b) in rm.mut_subseq.as_bytes().iter().enumerate() {
+            mut_cds_bytes[pos - 1 + off] = b.to_ascii_uppercase();
         }
-        let wt_base = cds_bytes[pos - 1] as char;
-        if let Some(expected_wt) = m.wt {
-            if expected_wt != wt_base {
-                bail!(
-                    "第 {} 位参考碱基校验失败：{} 实际为 {}（你输入了 {}>{}），请核对序列或位点",
-                    pos, chosen_tx, wt_base, expected_wt, m.mut_base
-                );
-            }
-        }
-        if m.mut_base == wt_base {
-            bail!("第 {} 位原本就是 {}，没有发生突变", pos, wt_base);
-        }
-        mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
         let g_pos = pos as i64;
-        let aa = aa_change(&cds_bytes, pos, m.mut_base);
         let (pair, candidates) =
-            pick_overlap_candidates(&cds_bytes, g_pos, '+', m.mut_base, thermo, 60.0, 60.0)?;
-        let seq_comparison = build_mut_seq_comparison(&cds_bytes, pos, m.mut_base, &pair);
+            pick_overlap_candidates(&cds_bytes, g_pos, '+', &rm.mut_subseq, thermo, 60.0, 60.0)?;
+        let seq_comparison = build_mut_seq_comparison(&cds_bytes, pos, &rm.mut_subseq, &pair);
 
         let mut notes = Vec::new();
-        if aa.kind == "nonsense" {
+        if rm.aa.kind == "nonsense" {
             notes.push("产生提前终止密码子".to_string());
         }
-        if aa.kind == "synonymous" {
+        if rm.aa.kind == "synonymous" {
             notes.push("同义突变（不改变氨基酸）".to_string());
         }
         if pair.hp <= -4.0 {
@@ -979,11 +1356,11 @@ pub fn design_mutations_from_cds(
             name_f,
             name_r,
             pos,
-            wt: wt_base.to_string(),
-            mut_base: m.mut_base.to_string(),
-            mut_tag: format!("c.{}{}>{}", pos, wt_base, m.mut_base),
+            wt: rm.wt_subseq,
+            mut_base: rm.mut_subseq,
+            mut_tag: rm.mut_tag,
             g_pos,
-            aa,
+            aa: rm.aa,
             splice_dist: 999,
             pair,
             left_len: None,
@@ -1093,35 +1470,27 @@ pub fn design_mutations(
     let mut items = Vec::with_capacity(muts.len());
     for (idx0, m) in muts.iter().enumerate() {
         let idx = idx0 + 1;
-        let pos = m.pos;
-        if pos < 1 || pos > cmap.cds_seq.len() {
-            bail!(
-                "突变位点 {} 超出 {} 的 CDS 长度范围（1–{} bp）",
-                pos,
-                chosen_tx,
-                cmap.cds_seq.len()
-            );
-        }
-        let wt_base = cmap.cds_seq[pos - 1] as char;
-        if let Some(expected_wt) = m.wt {
-            if expected_wt != wt_base {
+        let rm = resolve_parsed_mut(&cmap.cds_seq, m, &chosen_tx)?;
+        let pos = rm.pos;
+        if rm.span_len > 1 {
+            let g0 = cmap.coords[pos - 1];
+            let g_end = cmap.coords[pos - 1 + rm.span_len - 1];
+            if (g_end - g0).abs() != (rm.span_len as i64 - 1) {
                 bail!(
-                    "第 {} 位参考碱基校验失败：{} 实际为 {}（你输入了 {}>{}），请核对转录本或位点",
-                    pos, chosen_tx, wt_base, expected_wt, m.mut_base
+                    "氨基酸位点 #{} 的多碱基密码子跨越了内含子剪接边界，请改用「直接粘贴 CDS 序列」设计",
+                    rm.aa.codon_pos
                 );
             }
         }
-        if m.mut_base == wt_base {
-            bail!("第 {} 位原本就是 {}，没有发生突变", pos, wt_base);
+        for (off, &b) in rm.mut_subseq.as_bytes().iter().enumerate() {
+            mut_cds_bytes[pos - 1 + off] = b.to_ascii_uppercase();
         }
-        mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
         let g_pos = cmap.coords[pos - 1];
-        let aa = aa_change(&cmap.cds_seq, pos, m.mut_base);
         let tgt_f = r8.as_ref().map(|x| round_n(x.tm, 1)).unwrap_or(60.0);
         let tgt_r = f7.as_ref().map(|x| round_n(x.tm, 1)).unwrap_or(60.0);
         let (pair, candidates) =
-            pick_overlap_candidates(ch, g_pos, strand, m.mut_base, thermo, tgt_f, tgt_r)?;
-        let seq_comparison = build_mut_seq_comparison(&cmap.cds_seq, pos, m.mut_base, &pair);
+            pick_overlap_candidates(ch, g_pos, strand, &rm.mut_subseq, thermo, tgt_f, tgt_r)?;
+        let seq_comparison = build_mut_seq_comparison(&cmap.cds_seq, pos, &rm.mut_subseq, &pair);
         let sd = splice_dist(&cmap.segs, g_pos);
         let mut notes = Vec::new();
         if sd <= 5 {
@@ -1130,10 +1499,10 @@ pub fn design_mutations(
                 sd
             ));
         }
-        if aa.kind == "nonsense" {
+        if rm.aa.kind == "nonsense" {
             notes.push("产生提前终止密码子".to_string());
         }
-        if aa.kind == "synonymous" {
+        if rm.aa.kind == "synonymous" {
             notes.push("同义突变（不改变氨基酸）".to_string());
         }
         if pair.hp <= -4.0 {
@@ -1183,11 +1552,11 @@ pub fn design_mutations(
             name_f,
             name_r,
             pos,
-            wt: wt_base.to_string(),
-            mut_base: m.mut_base.to_string(),
-            mut_tag: format!("c.{}{}>{}", pos, wt_base, m.mut_base),
+            wt: rm.wt_subseq,
+            mut_base: rm.mut_subseq,
+            mut_tag: rm.mut_tag,
             g_pos,
-            aa,
+            aa: rm.aa,
             splice_dist: sd,
             pair,
             left_len,
@@ -1246,10 +1615,8 @@ impl MutResult {
             return;
         };
         item.pair = cand;
-        if let Some(mb) = item.mut_base.chars().next() {
-            item.seq_comparison =
-                build_mut_seq_comparison(self.wt_cds.as_bytes(), item.pos, mb, &item.pair);
-        }
+        item.seq_comparison =
+            build_mut_seq_comparison(self.wt_cds.as_bytes(), item.pos, &item.mut_base, &item.pair);
         self.recalc_item_outer_metrics(item_idx);
         self.svg = build_mut_svg(self, 1000);
         self.text = render_mut(self);

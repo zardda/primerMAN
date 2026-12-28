@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 BIN_PATH="${1:-${REPO_ROOT}/target/release/primerMAN}"
-OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.4.2-macos-universal.dmg}"
+OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.4.3-macos-universal.dmg}"
 CLI_BIN_PATH="${3:-}"
 
 if [[ ! -f "${BIN_PATH}" ]]; then

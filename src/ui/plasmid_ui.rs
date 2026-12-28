@@ -1,17 +1,26 @@
 use crate::bio::auto_annotate::{
     auto_annotate_plasmid, load_custom_feature_templates, AutoAnnotateOptions, FeatureTemplate,
 };
+use crate::bio::cloning::{
+    insert_between_restriction_sites, DualSiteInsertionResult, JunctionHomologyPrimer,
+};
 use crate::bio::plasmid_io::{
     choose_tick_step, export_plasmid_svg_filtered, group_restriction_cuts,
     layout_circular_cut_labels, layout_linear_cut_labels, load_plasmid_from_file,
     save_plasmid_to_file, GroupedCutSite,
 };
 use crate::bio::restriction::{analyze_restriction_sites, RestrictionAnalysisResult};
+use crate::model::database::DatabasePrimer;
 use crate::model::enzyme::RestrictionEnzyme;
+use crate::model::iupac::{gc_percent, reverse_complement, sanitize_dna};
 use crate::model::plasmid::{FeatureKind, FeatureStrand, PlasmidDoc, PlasmidFeature, Topology};
+use crate::model::preferences::Preferences;
+use crate::model::primer::PrimerStrand;
 use crate::model::sequence::SequenceDocument;
+use crate::model::whiteboard::{CardAnnotation, CardColor, CardKind, WhiteboardCard};
 use crate::ui::app::{PrimerManApp, WorkspaceTab};
 use crate::ui::tr;
+use crate::ui::whiteboard_ui::WhiteboardViewMode;
 use eframe::egui;
 use std::collections::HashSet;
 
@@ -64,12 +73,37 @@ pub struct PlasmidMapState {
     pub feat_end_buf: String,
     pub feat_strand_buf: FeatureStrand,
     pub feat_note_buf: String,
+
+    // Pull sequence to Whiteboard for screening
+    pub show_pull_panel: bool,
+    pub pull_start_bp: usize,
+    pub pull_end_bp: usize,
+    pub pull_revcomp: bool,
+    pub pull_name_buf: String,
+    pub pull_jump_to_wb: bool,
+    pub pull_highlight_on_map: bool,
+
+    // Dual restriction-site insertion + two junction homology-arm primer pairs
+    pub show_insert_panel: bool,
+    pub insert_site1_idx: usize,
+    pub insert_site2_idx: usize,
+    pub insert_replace_shorter: bool,
+    pub insert_name_buf: String,
+    pub insert_kind_buf: FeatureKind,
+    pub insert_seq_buf: String,
+    pub insert_revcomp: bool,
+    pub insert_arm_len: usize,
+    pub insert_target_tm: f64,
+    pub undo_plasmid: Option<PlasmidDoc>,
+    pub last_insert_result: Option<DualSiteInsertionResult>,
 }
 
 impl Default for PlasmidMapState {
     fn default() -> Self {
+        let doc = PlasmidDoc::demo_plasmid();
+        let default_end = doc.len().min(300).max(1);
         Self {
-            doc: PlasmidDoc::demo_plasmid(),
+            doc,
             view_mode: MapViewMode::Circular,
             zoom: 1.0,
             rotation_deg: 0.0,
@@ -92,6 +126,25 @@ impl Default for PlasmidMapState {
             feat_end_buf: "300".to_string(),
             feat_strand_buf: FeatureStrand::Forward,
             feat_note_buf: String::new(),
+            show_pull_panel: true,
+            pull_start_bp: 1,
+            pull_end_bp: default_end,
+            pull_revcomp: false,
+            pull_name_buf: String::new(),
+            pull_jump_to_wb: false,
+            pull_highlight_on_map: true,
+            show_insert_panel: true,
+            insert_site1_idx: 0,
+            insert_site2_idx: 1,
+            insert_replace_shorter: true,
+            insert_name_buf: "Insert_GOI".to_string(),
+            insert_kind_buf: FeatureKind::Cds,
+            insert_seq_buf: String::new(),
+            insert_revcomp: false,
+            insert_arm_len: 20,
+            insert_target_tm: 60.0,
+            undo_plasmid: None,
+            last_insert_result: None,
         }
     }
 }
@@ -103,6 +156,7 @@ impl PlasmidMapState {
         } else {
             MapViewMode::Circular
         };
+        let n = doc.len().max(1);
         self.doc = doc;
         self.selected_feature_idx = if self.doc.features.is_empty() {
             None
@@ -113,6 +167,12 @@ impl PlasmidMapState {
         self.zoom = 1.0;
         self.rotation_deg = 0.0;
         self.linear_pan_frac = 0.0;
+        self.pull_start_bp = 1;
+        self.pull_end_bp = n.min(300).max(1);
+        self.insert_site1_idx = 0;
+        self.insert_site2_idx = 1;
+        self.undo_plasmid = None;
+        self.last_insert_result = None;
     }
 
     pub fn open_plasmid_dialog(&mut self) -> Option<Result<String, String>> {
@@ -230,12 +290,44 @@ enum PlasmidUiAction {
     SendToPrimerDesign,
     SendToCloningDigest,
     SendToWhiteboard,
+    PullRegionToWhiteboard {
+        name: String,
+        seq: String,
+        note: String,
+        to_md_note: bool,
+        jump: bool,
+    },
+    ImportInsertFromSeqMgr,
+    ImportInsertFromWhiteboard,
+    ExecuteDualSiteInsert {
+        site1_name: String,
+        site1_cut0: usize,
+        site2_name: String,
+        site2_cut0: usize,
+    },
+    UndoDualSiteInsert,
+    SaveSinglePrimerCustom {
+        name: String,
+        strand: PrimerStrand,
+        seq: String,
+        notes: String,
+    },
+    SaveAllInsertPrimersToDb,
+    SendSinglePrimerToWhiteboard {
+        name: String,
+        strand: PrimerStrand,
+        seq: String,
+        notes: String,
+    },
+    SendInsertResultToWhiteboard,
+    CopyText(String, String),
     Status(String, bool),
 }
 
-pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
+pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
     let zh = app.is_zh();
     let dark = app.prefs.dark_mode;
+    let prefs_snapshot = app.prefs.clone();
     app.plasmid_map.ensure_cuts(&app.enzymes);
     let mut actions: Vec<PlasmidUiAction> = Vec::new();
 
@@ -448,6 +540,24 @@ pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
         if ui.small_button(tr(zh, "🗒 -> Whiteboard", "🗒 发至白板")).clicked() {
             actions.push(PlasmidUiAction::SendToWhiteboard);
         }
+        if ui
+            .selectable_label(
+                app.plasmid_map.show_pull_panel,
+                tr(zh, "✂ Pull -> WB", "✂ 拉取→白板"),
+            )
+            .clicked()
+        {
+            app.plasmid_map.show_pull_panel = !app.plasmid_map.show_pull_panel;
+        }
+        if ui
+            .selectable_label(
+                app.plasmid_map.show_insert_panel,
+                tr(zh, "🧬 Dual-Site Insert", "🧬 双酶切插入"),
+            )
+            .clicked()
+        {
+            app.plasmid_map.show_insert_panel = !app.plasmid_map.show_insert_panel;
+        }
     });
 
     ui.separator();
@@ -456,7 +566,7 @@ pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
     // Split Canvas (Left) + Feature & Enzyme Inspector (Right)
     // -----------------------------------------------------------------------
     let avail = ui.available_size();
-    let inspector_w = if avail.x > 820.0 { 365.0 } else { (avail.x * 0.40).max(255.0) };
+    let inspector_w = if avail.x > 900.0 { 410.0 } else { (avail.x * 0.42).max(270.0) };
     let map_w = (avail.x - inspector_w - 10.0).max(280.0);
     let map_h = avail.y.max(380.0);
 
@@ -480,14 +590,21 @@ pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
                     .id_salt("plasmid_inspector_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        draw_plasmid_inspector(&mut app.plasmid_map, ui, dark, zh, &mut actions);
+                        draw_plasmid_inspector(
+                            &mut app.plasmid_map,
+                            &prefs_snapshot,
+                            ui,
+                            dark,
+                            zh,
+                            &mut actions,
+                        );
                     });
             },
         );
     });
 
     for act in actions {
-        execute_plasmid_action(app, act, zh);
+        execute_plasmid_action(app, ctx, act, zh);
     }
 }
 
@@ -568,6 +685,38 @@ fn draw_circular_map(
         egui::Color32::from_rgb(51, 65, 85)
     };
     painter.circle_stroke(center, base_r, egui::Stroke::new(2.8_f32, backbone_col));
+
+    // Optional translucent highlight arc for the pull-to-Whiteboard coordinate range
+    if state.pull_highlight_on_map && state.pull_start_bp >= 1 && state.pull_end_bp >= 1 {
+        let s1 = state.pull_start_bp.clamp(1, n);
+        let e1 = state.pull_end_bp.clamp(1, n);
+        let len_bp = if s1 <= e1 {
+            e1 - s1 + 1
+        } else if state.doc.topology == Topology::Circular {
+            (n - s1 + 1) + e1
+        } else {
+            0
+        };
+        if len_bp > 0 {
+            let s0 = (s1 - 1) as f32;
+            let a0 =
+                (s0 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2 + rot_rad;
+            let sweep = ((len_bp as f32) / n as f32) * std::f32::consts::TAU;
+            let segs = ((sweep.abs() * base_r / 6.0).ceil() as usize).clamp(4, 96);
+            let mut hpts = Vec::with_capacity(segs + 1);
+            for k in 0..=segs {
+                let a = a0 + sweep * (k as f32 / segs as f32);
+                hpts.push(center + egui::vec2(a.cos(), a.sin()) * base_r);
+            }
+            painter.add(egui::Shape::line(
+                hpts,
+                egui::Stroke::new(
+                    13.0_f32,
+                    egui::Color32::from_rgba_unmultiplied(14, 165, 233, if dark { 72 } else { 58 }),
+                ),
+            ));
+        }
+    }
 
     // Coordinate ruler ticks
     if state.show_ruler_ticks {
@@ -907,6 +1056,31 @@ fn draw_linear_map(
         egui::Stroke::new(3.0_f32, backbone_col),
     );
 
+    // Optional highlight band for pull-to-Whiteboard coordinate range
+    if state.pull_highlight_on_map && state.pull_start_bp >= 1 && state.pull_end_bp >= 1 {
+        let s1 = state.pull_start_bp.clamp(1, n);
+        let e1 = state.pull_end_bp.clamp(1, n);
+        let segs: Vec<(usize, usize)> = if s1 <= e1 {
+            vec![(s1, e1)]
+        } else if state.doc.topology == Topology::Circular {
+            vec![(s1, n), (1, e1)]
+        } else {
+            Vec::new()
+        };
+        let fill = egui::Color32::from_rgba_unmultiplied(14, 165, 233, if dark { 72 } else { 52 });
+        for (a, b) in segs {
+            let x0 = bp_to_x(a.saturating_sub(1) as f32).clamp(track_left, track_left + track_w);
+            let x1 = bp_to_x(b as f32).clamp(track_left, track_left + track_w);
+            if x1 > x0 + 1.0 {
+                let hrect = egui::Rect::from_min_max(
+                    egui::pos2(x0, backbone_y - 9.0),
+                    egui::pos2(x1, backbone_y + 9.0),
+                );
+                painter.rect_filled(hrect, egui::CornerRadius::same(2), fill);
+            }
+        }
+    }
+
     // Ruler ticks
     if state.show_ruler_ticks {
         let step = choose_tick_step(((n as f32) * vis_span) as usize);
@@ -1089,13 +1263,615 @@ fn draw_linear_map(
     );
 }
 
+fn collect_insert_cut_options(state: &PlasmidMapState) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize)> = state
+        .cached_cuts
+        .as_ref()
+        .map(|res| {
+            let mut v = Vec::new();
+            for h in &res.hits {
+                let cnt = h.sites.len();
+                if cnt == 0 || cnt > 4 {
+                    continue;
+                }
+                for s in &h.sites {
+                    v.push((h.enzyme.name.clone(), s.pos_0based, cnt));
+                }
+            }
+            v
+        })
+        .unwrap_or_default();
+    // Sort: common cloning unique cutters first, then 1x cutters, then by position
+    out.sort_by(|a, b| {
+        let ca = a.2 == 1 && COMMON_CLONING_ENZYMES.iter().any(|&c| c.eq_ignore_ascii_case(&a.0));
+        let cb = b.2 == 1 && COMMON_CLONING_ENZYMES.iter().any(|&c| c.eq_ignore_ascii_case(&b.0));
+        cb.cmp(&ca)
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    out
+}
+
+fn draw_junction_primer_row(
+    ui: &mut egui::Ui,
+    p: &JunctionHomologyPrimer,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<PlasmidUiAction>,
+) {
+    let arm_col = if dark {
+        egui::Color32::from_rgb(255, 196, 112)
+    } else {
+        egui::Color32::from_rgb(176, 92, 12)
+    };
+    let core_col = if dark {
+        egui::Color32::from_rgb(125, 224, 178)
+    } else {
+        egui::Color32::from_rgb(20, 120, 74)
+    };
+    ui.vertical(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(&p.name).strong().size(11.6));
+            ui.label(egui::RichText::new(&p.junction).small().color(egui::Color32::GRAY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(tr(zh, "WB", "白板"))
+                    .on_hover_text(tr(zh, "Send primer to Whiteboard Canvas", "将该引物发送至白板画布"))
+                    .clicked()
+                {
+                    actions.push(PlasmidUiAction::SendSinglePrimerToWhiteboard {
+                        name: p.name.clone(),
+                        strand: p.strand,
+                        seq: p.full_seq.clone(),
+                        notes: format!(
+                            "{} | {} | Arm {} bp + Core {} bp | Core Tm {:.1}°C",
+                            p.role, p.junction, p.homology_len, p.anneal_len, p.anneal_tm_c
+                        ),
+                    });
+                }
+                if ui
+                    .small_button(tr(zh, "DB…", "命名入库…"))
+                    .on_hover_text(tr(zh, "Save primer to Primer DB with custom name", "自定义名称存入引物库"))
+                    .clicked()
+                {
+                    actions.push(PlasmidUiAction::SaveSinglePrimerCustom {
+                        name: p.name.clone(),
+                        strand: p.strand,
+                        seq: p.full_seq.clone(),
+                        notes: format!(
+                            "{} | {} | Core Tm {:.1}°C, Full Tm {:.1}°C, GC {:.1}%",
+                            p.role, p.junction, p.anneal_tm_c, p.full_tm_c, p.gc_percent
+                        ),
+                    });
+                }
+                if ui
+                    .small_button("📋")
+                    .on_hover_text(tr(zh, "Copy 5'→3' sequence", "复制 5'→3' 序列"))
+                    .clicked()
+                {
+                    actions.push(PlasmidUiAction::CopyText(
+                        p.full_seq.clone(),
+                        format!("已复制 {} ({} nt)", p.name, p.full_seq.len()),
+                    ));
+                }
+            });
+        });
+
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &p.homology_arm_5p,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(10.8),
+                color: arm_col,
+                ..Default::default()
+            },
+        );
+        job.append(
+            &p.anneal_core_3p,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(10.8),
+                color: core_col,
+                ..Default::default()
+            },
+        );
+        ui.add(egui::Label::new(job).selectable(true).wrap());
+
+        ui.label(
+            egui::RichText::new(format!(
+                "{} nt (臂{} + 核心{}) · 核心Tm {:.1}°C · 全长Tm {:.1}°C · GC {:.1}% · 发夹ΔG {:.1}",
+                p.full_seq.len(),
+                p.homology_len,
+                p.anneal_len,
+                p.anneal_tm_c,
+                p.full_tm_c,
+                p.gc_percent,
+                p.hairpin_dg
+            ))
+            .size(10.2)
+            .color(egui::Color32::GRAY),
+        );
+    });
+}
+
 fn draw_plasmid_inspector(
     state: &mut PlasmidMapState,
+    _prefs: &Preferences,
     ui: &mut egui::Ui,
     dark: bool,
     zh: bool,
     actions: &mut Vec<PlasmidUiAction>,
 ) {
+    let cut_options = collect_insert_cut_options(state);
+    if !cut_options.is_empty() {
+        state.insert_site1_idx = state.insert_site1_idx.min(cut_options.len() - 1);
+        state.insert_site2_idx = state.insert_site2_idx.min(cut_options.len() - 1);
+        if state.insert_site1_idx == state.insert_site2_idx && cut_options.len() > 1 {
+            state.insert_site2_idx = (state.insert_site1_idx + 1) % cut_options.len();
+        }
+    }
+
+    // Panel A: Pull Sequence Region from Plasmid to Whiteboard for Screening
+    let pull_arrow = if state.show_pull_panel { "▾" } else { "▸" };
+    if ui
+        .selectable_label(
+            state.show_pull_panel,
+            egui::RichText::new(format!(
+                "{} ✂ {}",
+                pull_arrow,
+                tr(zh, "Pull Region to Whiteboard (Screening)", "从质粒拉取序列至白板筛选")
+            ))
+            .strong(),
+        )
+        .clicked()
+    {
+        state.show_pull_panel = !state.show_pull_panel;
+    }
+    if state.show_pull_panel {
+        let n = state.doc.len().max(1);
+        state.pull_start_bp = state.pull_start_bp.clamp(1, n);
+        state.pull_end_bp = state.pull_end_bp.clamp(1, n);
+        egui::Frame::new()
+            .fill(if dark {
+                egui::Color32::from_rgb(20, 32, 42)
+            } else {
+                egui::Color32::from_rgb(240, 249, 255)
+            })
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                if dark {
+                    egui::Color32::from_rgb(38, 86, 114)
+                } else {
+                    egui::Color32::from_rgb(186, 230, 253)
+                },
+            ))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(zh, "Start:", "起:"));
+                    ui.add(egui::DragValue::new(&mut state.pull_start_bp).range(1..=n));
+                    ui.label(tr(zh, "End:", "止:"));
+                    ui.add(egui::DragValue::new(&mut state.pull_end_bp).range(1..=n));
+                    ui.checkbox(&mut state.pull_revcomp, tr(zh, "RevComp", "反向互补"));
+                    ui.checkbox(&mut state.pull_highlight_on_map, tr(zh, "Highlight", "高亮"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(zh, "Card Name:", "名称:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.pull_name_buf)
+                            .desired_width(140.0)
+                            .hint_text(format!("{}_{}_{}", state.doc.name, state.pull_start_bp, state.pull_end_bp)),
+                    );
+                    if ui
+                        .small_button(tr(zh, "📍 Selected Feat", "📍 取选中特征"))
+                        .clicked()
+                    {
+                        if let Some(f) = state
+                            .selected_feature_idx
+                            .and_then(|i| state.doc.features.get(i))
+                        {
+                            state.pull_start_bp = f.start_1based.clamp(1, n);
+                            state.pull_end_bp = f.end_1based.clamp(1, n);
+                            state.pull_revcomp = f.strand == FeatureStrand::Reverse;
+                            state.pull_name_buf = format!("{}_{}", state.doc.name, f.name);
+                        }
+                    }
+                    if cut_options.len() >= 2
+                        && ui
+                            .small_button(tr(zh, "✂ Cut Interval", "✂ 取双酶切区间"))
+                            .clicked()
+                    {
+                        let s1 = &cut_options[state.insert_site1_idx];
+                        let s2 = &cut_options[state.insert_site2_idx];
+                        state.pull_start_bp = (s1.1 + 1).clamp(1, n);
+                        state.pull_end_bp = (s2.1 + 1).clamp(1, n);
+                        state.pull_revcomp = false;
+                        state.pull_name_buf = format!("{}_{}_{}", state.doc.name, s1.0, s2.0);
+                    }
+                });
+
+                let mut pulled_seq =
+                    state.doc.slice_circular_1based(state.pull_start_bp, state.pull_end_bp);
+                if state.pull_revcomp {
+                    pulled_seq = reverse_complement(&pulled_seq);
+                }
+                let gc = gc_percent(&pulled_seq);
+                let preview = if pulled_seq.len() > 28 {
+                    format!(
+                        "5'-{}…{}-3'",
+                        &pulled_seq[..14],
+                        &pulled_seq[pulled_seq.len() - 10..]
+                    )
+                } else {
+                    format!("5'-{}-3'", pulled_seq)
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} bp · GC {:.1}% · {}",
+                        pulled_seq.len(),
+                        gc,
+                        preview
+                    ))
+                    .monospace()
+                    .size(10.6)
+                    .color(egui::Color32::GRAY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut state.pull_jump_to_wb, tr(zh, "Jump to WB", "跳转白板"));
+                    let can_pull = !pulled_seq.is_empty();
+                    let label_name = if state.pull_name_buf.trim().is_empty() {
+                        format!(
+                            "{}_{}_{}{}",
+                            state.doc.name,
+                            state.pull_start_bp,
+                            state.pull_end_bp,
+                            if state.pull_revcomp { "_rc" } else { "" }
+                        )
+                    } else {
+                        state.pull_name_buf.trim().to_string()
+                    };
+                    let note = format!(
+                        "Pulled from {} ({}..{} bp, {} bp, GC {:.1}%{})",
+                        state.doc.name,
+                        state.pull_start_bp,
+                        state.pull_end_bp,
+                        pulled_seq.len(),
+                        gc,
+                        if state.pull_revcomp { ", revcomp" } else { "" }
+                    );
+                    if ui
+                        .add_enabled(
+                            can_pull,
+                            egui::Button::new(tr(zh, "📌 Pull to Canvas", "📌 拉取到白板画布")),
+                        )
+                        .clicked()
+                    {
+                        actions.push(PlasmidUiAction::PullRegionToWhiteboard {
+                            name: label_name.clone(),
+                            seq: pulled_seq.clone(),
+                            note: note.clone(),
+                            to_md_note: false,
+                            jump: state.pull_jump_to_wb,
+                        });
+                    }
+                    if ui
+                        .add_enabled(
+                            can_pull,
+                            egui::Button::new(tr(zh, "📄 Append to Note", "📄 追加到白板笔记")),
+                        )
+                        .clicked()
+                    {
+                        actions.push(PlasmidUiAction::PullRegionToWhiteboard {
+                            name: label_name,
+                            seq: pulled_seq,
+                            note,
+                            to_md_note: true,
+                            jump: state.pull_jump_to_wb,
+                        });
+                    }
+                });
+            });
+    }
+
+    ui.separator();
+
+    // Panel B: Dual Restriction-Site Insertion + Map Update + Two Pairs of Junction Homology-Arm Primers
+    let ins_arrow = if state.show_insert_panel { "▾" } else { "▸" };
+    if ui
+        .selectable_label(
+            state.show_insert_panel,
+            egui::RichText::new(format!(
+                "{} 🧬 {}",
+                ins_arrow,
+                tr(
+                    zh,
+                    "Dual-Site Insert & Homology-Arm Primers",
+                    "双酶切位点插入 & 连接处同源臂引物"
+                )
+            ))
+            .strong(),
+        )
+        .clicked()
+    {
+        state.show_insert_panel = !state.show_insert_panel;
+    }
+    if state.show_insert_panel {
+        egui::Frame::new()
+            .fill(if dark {
+                egui::Color32::from_rgb(24, 34, 28)
+            } else {
+                egui::Color32::from_rgb(242, 253, 246)
+            })
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                if dark {
+                    egui::Color32::from_rgb(48, 96, 70)
+                } else {
+                    egui::Color32::from_rgb(187, 247, 208)
+                },
+            ))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                if cut_options.len() < 2 {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(200, 90, 40),
+                        tr(
+                            zh,
+                            "At least 2 restriction cut sites are required on the current plasmid.",
+                            "当前质粒上需要至少检测到 2 个限制性酶切位点。",
+                        ),
+                    );
+                } else {
+                    let s1 = &cut_options[state.insert_site1_idx];
+                    let s2 = &cut_options[state.insert_site2_idx];
+                    ui.horizontal(|ui| {
+                        ui.label(tr(zh, "Site 1:", "位点 1:"));
+                        egui::ComboBox::from_id_salt("ins_site1_cb")
+                            .selected_text(format!("{} @ {} ({}x)", s1.0, s1.1 + 1, s1.2))
+                            .width(142.0)
+                            .show_ui(ui, |ui| {
+                                for (idx, (nm, pos0, cnt)) in cut_options.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut state.insert_site1_idx,
+                                        idx,
+                                        format!("{} @ {} bp ({}x)", nm, pos0 + 1, cnt),
+                                    );
+                                }
+                            });
+                        ui.label(tr(zh, "Site 2:", "位点 2:"));
+                        egui::ComboBox::from_id_salt("ins_site2_cb")
+                            .selected_text(format!("{} @ {} ({}x)", s2.0, s2.1 + 1, s2.2))
+                            .width(142.0)
+                            .show_ui(ui, |ui| {
+                                for (idx, (nm, pos0, cnt)) in cut_options.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut state.insert_site2_idx,
+                                        idx,
+                                        format!("{} @ {} bp ({}x)", nm, pos0 + 1, cnt),
+                                    );
+                                }
+                            });
+                    });
+
+                    let n = state.doc.len().max(1);
+                    let a = cut_options[state.insert_site1_idx].1 % n;
+                    let b = cut_options[state.insert_site2_idx].1 % n;
+                    if state.doc.topology == Topology::Circular && a != b {
+                        let len_ab = (b + n - a) % n;
+                        let len_ba = n - len_ab;
+                        let rem = if state.insert_replace_shorter {
+                            len_ab.min(len_ba)
+                        } else {
+                            len_ab.max(len_ba)
+                        };
+                        let keep = n - rem;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.radio_value(
+                                &mut state.insert_replace_shorter,
+                                true,
+                                tr(zh, "Replace shorter arc", "替换较短片段"),
+                            );
+                            ui.radio_value(
+                                &mut state.insert_replace_shorter,
+                                false,
+                                tr(zh, "Replace longer arc", "替换较长片段"),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("切掉 {} bp · 保留 {} bp", rem, keep))
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                        });
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.label(tr(zh, "Insert:", "插入名:"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.insert_name_buf)
+                                .desired_width(115.0),
+                        );
+                        egui::ComboBox::from_id_salt("ins_kind_cb")
+                            .selected_text(state.insert_kind_buf.label(zh))
+                            .width(115.0)
+                            .show_ui(ui, |ui| {
+                                for &k in FeatureKind::ALL {
+                                    ui.selectable_value(&mut state.insert_kind_buf, k, k.label(zh));
+                                }
+                            });
+                        ui.checkbox(&mut state.insert_revcomp, tr(zh, "RC", "反向"));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr(zh, "Arm:", "同源臂:"));
+                        ui.add(
+                            egui::DragValue::new(&mut state.insert_arm_len)
+                                .range(15..=35)
+                                .suffix(" bp"),
+                        );
+                        ui.label(tr(zh, "Core Tm:", "核心Tm:"));
+                        ui.add(
+                            egui::DragValue::new(&mut state.insert_target_tm)
+                                .range(52.0..=70.0)
+                                .speed(0.5)
+                                .suffix(" °C"),
+                        );
+                        if ui
+                            .small_button(tr(zh, "📥 SeqMgr", "📥 取序列管理"))
+                            .clicked()
+                        {
+                            actions.push(PlasmidUiAction::ImportInsertFromSeqMgr);
+                        }
+                        if ui
+                            .small_button(tr(zh, "📥 WB Card", "📥 取白板选中卡"))
+                            .clicked()
+                        {
+                            actions.push(PlasmidUiAction::ImportInsertFromWhiteboard);
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.insert_seq_buf)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text(tr(
+                                zh,
+                                "Paste DNA insert sequence (≥20 bp, A/C/G/T)...",
+                                "粘贴待插入 DNA 序列（≥20 bp，自动过滤空白与数字）...",
+                            )),
+                    );
+                    let clean_len = sanitize_dna(&state.insert_seq_buf).len();
+                    ui.horizontal_wrapped(|ui| {
+                        let s1_sel = &cut_options[state.insert_site1_idx];
+                        let s2_sel = &cut_options[state.insert_site2_idx];
+                        let can_exec = clean_len >= 20 && s1_sel.1 != s2_sel.1;
+                        if ui
+                            .add_enabled(
+                                can_exec,
+                                egui::Button::new(
+                                    egui::RichText::new(tr(
+                                        zh,
+                                        "⚡ Insert, Update Map & Design Primers",
+                                        "⚡ 插入序列、更新图谱并生成同源臂引物",
+                                    ))
+                                    .strong(),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            actions.push(PlasmidUiAction::ExecuteDualSiteInsert {
+                                site1_name: s1_sel.0.clone(),
+                                site1_cut0: s1_sel.1,
+                                site2_name: s2_sel.0.clone(),
+                                site2_cut0: s2_sel.1,
+                            });
+                        }
+                        if state.undo_plasmid.is_some()
+                            && ui.button(tr(zh, "↩ Undo", "↩ 撤销插入")).clicked()
+                        {
+                            actions.push(PlasmidUiAction::UndoDualSiteInsert);
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{} bp", clean_len))
+                                .small()
+                                .color(if clean_len >= 20 {
+                                    egui::Color32::from_rgb(42, 157, 143)
+                                } else {
+                                    egui::Color32::GRAY
+                                }),
+                        );
+                    });
+                }
+
+                // Render generated junction homology-arm primer pairs
+                if let Some(res) = state.last_insert_result.clone() {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "✅ {} ({} bp · 插入 {}..{} bp · 移除 {} bp)",
+                            res.recombinant_plasmid.name,
+                            res.recombinant_plasmid.len(),
+                            res.insert_start_1based,
+                            res.insert_end_1based,
+                            res.removed_vector_len,
+                        ))
+                        .strong()
+                        .size(11.4),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "左连接处 ({} {}bp): {}",
+                            res.site1_enzyme, res.site1_pos_1based, res.left_junction_seq
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(egui::Color32::GRAY),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "右连接处 ({} {}bp): {}",
+                            res.site2_enzyme, res.site2_pos_1based, res.right_junction_seq
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(egui::Color32::GRAY),
+                    );
+                    ui.label(
+                        egui::RichText::new(tr(
+                            zh,
+                            "Color legend: amber = 5' homology arm | green = 3' annealing core",
+                            "配色说明：琥珀色 = 5' 同源臂 | 绿色 = 3' 退火核心",
+                        ))
+                        .size(10.0)
+                        .color(egui::Color32::GRAY),
+                    );
+
+                    ui.add_space(3.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} (产物 {} bp)",
+                            res.insert_pair.pair_label, res.insert_pair.amplicon_len
+                        ))
+                        .strong()
+                        .size(11.2),
+                    );
+                    draw_junction_primer_row(ui, &res.insert_pair.fwd, dark, zh, actions);
+                    draw_junction_primer_row(ui, &res.insert_pair.rev, dark, zh, actions);
+
+                    for w in &res.warnings {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(210, 125, 25),
+                            egui::RichText::new(format!("⚠ {}", w)).size(10.4),
+                        );
+                    }
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .small_button(tr(zh, "📥 Save 2 Primers to DB", "📥 2条引物入引物库"))
+                            .clicked()
+                        {
+                            actions.push(PlasmidUiAction::SaveAllInsertPrimersToDb);
+                        }
+                        if ui
+                            .small_button(tr(
+                                zh,
+                                "📌 Send Primers + Map to WB",
+                                "📌 引物+图谱导入白板",
+                            ))
+                            .clicked()
+                        {
+                            actions.push(PlasmidUiAction::SendInsertResultToWhiteboard);
+                        }
+                    });
+                }
+            });
+    }
+
+    ui.separator();
+
     // 0. Custom Restriction Enzyme Display Selector
     let header_title = format!(
         "✂ {} ({})",
@@ -1441,6 +2217,34 @@ fn draw_plasmid_inspector(
                     {
                         clicked_idx = Some(idx);
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("📌")
+                            .on_hover_text(tr(
+                                zh,
+                                "Pull this feature sequence to Whiteboard Canvas",
+                                "一键拉取该特征序列至白板画布",
+                            ))
+                            .clicked()
+                        {
+                            let fseq = state.doc.extract_feature_seq(f);
+                            actions.push(PlasmidUiAction::PullRegionToWhiteboard {
+                                name: format!("{}_{}", state.doc.name, f.name),
+                                seq: fseq,
+                                note: format!(
+                                    "{} ({}) from {} {}..{} bp ({} strand)",
+                                    f.name,
+                                    f.kind.label(zh),
+                                    state.doc.name,
+                                    f.start_1based,
+                                    f.end_1based,
+                                    f.strand.symbol()
+                                ),
+                                to_md_note: false,
+                                jump: state.pull_jump_to_wb,
+                            });
+                        }
+                    });
                 });
                 if !f.note.is_empty() && is_sel {
                     ui.label(
@@ -1457,7 +2261,12 @@ fn draw_plasmid_inspector(
     }
 }
 
-fn execute_plasmid_action(app: &mut PrimerManApp, action: PlasmidUiAction, zh: bool) {
+fn execute_plasmid_action(
+    app: &mut PrimerManApp,
+    ctx: &egui::Context,
+    action: PlasmidUiAction,
+    zh: bool,
+) {
     match action {
         PlasmidUiAction::OpenFile => {
             if let Some(res) = app.plasmid_map.open_plasmid_dialog() {
@@ -1595,6 +2404,301 @@ fn execute_plasmid_action(app: &mut PrimerManApp, action: PlasmidUiAction, zh: b
             app.whiteboard.freeform_dirty = true;
             app.active_tab = WorkspaceTab::Whiteboard;
             app.set_status(format!("Sent '{}' feature summary to Whiteboard.", pdoc.name), false);
+        }
+        PlasmidUiAction::PullRegionToWhiteboard {
+            name,
+            seq,
+            note,
+            to_md_note,
+            jump,
+        } => {
+            if to_md_note {
+                app.whiteboard.freeform_md.push_str(&format!(
+                    "\n\n### {}\n\n{}\n\n```dna\n{}\n```\n",
+                    name, note, seq
+                ));
+                app.whiteboard.freeform_dirty = true;
+                if jump {
+                    app.whiteboard.view_mode = WhiteboardViewMode::Document;
+                    app.active_tab = WorkspaceTab::Whiteboard;
+                }
+                app.set_status(
+                    format!("已将 '{}' ({} bp) 追加到白板 Markdown 笔记。", name, seq.len()),
+                    false,
+                );
+            } else {
+                let y = app
+                    .whiteboard
+                    .doc
+                    .cards
+                    .iter()
+                    .map(|c| c.y + c.height)
+                    .fold(40.0_f32, f32::max)
+                    + if app.whiteboard.doc.cards.is_empty() { 0.0 } else { 36.0 };
+                let id = app.whiteboard.doc.alloc_card_id();
+                let mut card = WhiteboardCard::new(id.clone(), CardKind::Sequence, name.clone(), 40.0, y);
+                card.color_tag = CardColor::Green;
+                card.sequence = seq.clone();
+                card.annotation = CardAnnotation {
+                    purpose: note.clone(),
+                    annealing_temp: String::new(),
+                    mutation_note: String::new(),
+                };
+                card.body = note;
+                app.whiteboard.doc.cards.push(card);
+                app.whiteboard.doc.dirty = true;
+                app.whiteboard.selected_card_id = Some(id);
+                if jump {
+                    app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+                    app.active_tab = WorkspaceTab::Whiteboard;
+                }
+                app.set_status(
+                    format!("已拉取 '{}' ({} bp) 到白板画布，可在白板中搜索筛选。", name, seq.len()),
+                    false,
+                );
+            }
+        }
+        PlasmidUiAction::ImportInsertFromSeqMgr => {
+            if let Some(doc) = app.active_doc().cloned() {
+                if let Some(dna) = doc.active_dna() {
+                    app.plasmid_map.insert_seq_buf = dna;
+                    if !doc.name.trim().is_empty() {
+                        app.plasmid_map.insert_name_buf = doc.name.clone();
+                    }
+                    app.set_status(
+                        format!("已从序列管理载入待插入序列 '{}'。", doc.name),
+                        false,
+                    );
+                } else {
+                    app.set_status(tr(zh, "Active sequence is not DNA.", "当前序列不是 DNA。"), true);
+                }
+            }
+        }
+        PlasmidUiAction::ImportInsertFromWhiteboard => {
+            let sel_card = app
+                .whiteboard
+                .selected_card_id
+                .as_deref()
+                .and_then(|id| app.whiteboard.doc.card_by_id(id))
+                .cloned();
+            if let Some(card) = sel_card {
+                let seq = sanitize_dna(&card.sequence);
+                if seq.len() >= 20 {
+                    app.plasmid_map.insert_seq_buf = seq;
+                    if !card.title.trim().is_empty() {
+                        app.plasmid_map.insert_name_buf = card.title.clone();
+                    }
+                    app.set_status(
+                        format!("已从白板选中卡片 '{}' 载入待插入序列。", card.title),
+                        false,
+                    );
+                } else {
+                    app.set_status("白板选中卡片中的有效 DNA 序列不足 20 bp。", true);
+                }
+            } else {
+                app.set_status("请先在白板画布选中一张包含 DNA 序列的卡片。", true);
+            }
+        }
+        PlasmidUiAction::ExecuteDualSiteInsert {
+            site1_name,
+            site1_cut0,
+            site2_name,
+            site2_cut0,
+        } => {
+            let prev_doc = app.plasmid_map.doc.clone();
+            match insert_between_restriction_sites(
+                &prev_doc,
+                &site1_name,
+                site1_cut0,
+                &site2_name,
+                site2_cut0,
+                app.plasmid_map.insert_replace_shorter,
+                &app.plasmid_map.insert_name_buf,
+                &app.plasmid_map.insert_seq_buf,
+                app.plasmid_map.insert_revcomp,
+                app.plasmid_map.insert_kind_buf,
+                app.plasmid_map.insert_arm_len,
+                app.plasmid_map.insert_target_tm,
+                &app.prefs,
+            ) {
+                Ok(res) => {
+                    let msg = format!(
+                        "已完成双酶切插入！图谱更新为 '{}' ({} bp)，已生成 1 对共 2 条连接处带同源臂引物。",
+                        res.recombinant_plasmid.name,
+                        res.recombinant_plasmid.len()
+                    );
+                    app.plasmid_map.undo_plasmid = Some(prev_doc);
+                    app.plasmid_map.doc = res.recombinant_plasmid.clone();
+                    app.plasmid_map.cuts_dirty = true;
+                    app.plasmid_map.selected_feature_idx = app
+                        .plasmid_map
+                        .doc
+                        .features
+                        .iter()
+                        .position(|f| f.start_1based == res.insert_start_1based);
+                    app.plasmid_map.sync_editor_from_selected();
+                    app.plasmid_map.pull_start_bp = res.insert_start_1based;
+                    app.plasmid_map.pull_end_bp = res.insert_end_1based;
+                    app.plasmid_map.last_insert_result = Some(res);
+                    app.set_status(msg, false);
+                }
+                Err(e) => app.set_status(e, true),
+            }
+        }
+        PlasmidUiAction::UndoDualSiteInsert => {
+            if let Some(prev) = app.plasmid_map.undo_plasmid.take() {
+                app.plasmid_map.doc = prev;
+                app.plasmid_map.cuts_dirty = true;
+                app.plasmid_map.last_insert_result = None;
+                app.set_status("已撤销双酶切插入，恢复原质粒图谱。", false);
+            }
+        }
+        PlasmidUiAction::SaveSinglePrimerCustom {
+            name,
+            strand,
+            seq,
+            notes,
+        } => {
+            app.open_save_single_primer_dialog(name, strand, 0, seq, notes);
+        }
+        PlasmidUiAction::SaveAllInsertPrimersToDb => {
+            if let Some(res) = app.plasmid_map.last_insert_result.clone() {
+                let all = [&res.insert_pair.fwd, &res.insert_pair.rev];
+                let set = app.db_store.active_set_mut();
+                let mut added = 0usize;
+                for p in all {
+                    let exists = set
+                        .primers
+                        .iter()
+                        .any(|x| x.name == p.name && x.sequence.eq_ignore_ascii_case(&p.full_seq));
+                    if !exists {
+                        set.primers.push(DatabasePrimer {
+                            name: p.name.clone(),
+                            strand: p.strand,
+                            seq_no: 0,
+                            sequence: p.full_seq.clone(),
+                            notes: format!(
+                                "{} | {} | Core Tm {:.1}°C",
+                                p.role, p.junction, p.anneal_tm_c
+                            ),
+                            purification: "Desalt".to_string(),
+                        });
+                        added += 1;
+                    }
+                }
+                let _ = app.db_store.save();
+                app.set_status(
+                    format!("已将 {} 条同源臂连接引物存入引物库。", added),
+                    false,
+                );
+            }
+        }
+        PlasmidUiAction::SendSinglePrimerToWhiteboard {
+            name,
+            strand,
+            seq,
+            notes,
+        } => {
+            let y = app
+                .whiteboard
+                .doc
+                .cards
+                .iter()
+                .map(|c| c.y + c.height)
+                .fold(40.0_f32, f32::max)
+                + if app.whiteboard.doc.cards.is_empty() { 0.0 } else { 36.0 };
+            let id = app.whiteboard.doc.alloc_card_id();
+            let mut card = WhiteboardCard::new(id.clone(), CardKind::Primer, name.clone(), 40.0, y);
+            card.strand = Some(strand);
+            card.color_tag = if strand == PrimerStrand::Sense {
+                CardColor::Blue
+            } else {
+                CardColor::Purple
+            };
+            card.sequence = seq;
+            card.annotation = CardAnnotation {
+                purpose: notes.clone(),
+                annealing_temp: String::new(),
+                mutation_note: String::new(),
+            };
+            card.body = notes;
+            app.whiteboard.doc.cards.push(card);
+            app.whiteboard.doc.dirty = true;
+            app.whiteboard.selected_card_id = Some(id);
+            app.set_status(format!("已将引物 '{}' 发送至白板画布。", name), false);
+        }
+        PlasmidUiAction::SendInsertResultToWhiteboard => {
+            if let Some(res) = app.plasmid_map.last_insert_result.clone() {
+                let base_y = app
+                    .whiteboard
+                    .doc
+                    .cards
+                    .iter()
+                    .map(|c| c.y + c.height)
+                    .fold(40.0_f32, f32::max)
+                    + if app.whiteboard.doc.cards.is_empty() { 0.0 } else { 44.0 };
+                let rec_id = app.whiteboard.doc.alloc_card_id();
+                let mut rec_card = WhiteboardCard::new(
+                    rec_id.clone(),
+                    CardKind::Sequence,
+                    res.recombinant_plasmid.name.clone(),
+                    380.0,
+                    base_y,
+                );
+                rec_card.width = 420.0;
+                rec_card.color_tag = CardColor::Green;
+                rec_card.sequence = res.recombinant_plasmid.sequence.clone();
+                rec_card.body = format!(
+                    "Recombinant {} bp | Insert {}..{} bp ({}..{})",
+                    res.recombinant_plasmid.len(),
+                    res.insert_start_1based,
+                    res.insert_end_1based,
+                    res.site1_enzyme,
+                    res.site2_enzyme
+                );
+                app.whiteboard.doc.cards.push(rec_card);
+
+                let all = [
+                    (&res.insert_pair.fwd, 120.0_f32, base_y + 255.0, CardColor::Blue, "Insert-F"),
+                    (&res.insert_pair.rev, 540.0_f32, base_y + 255.0, CardColor::Purple, "Insert-R"),
+                ];
+                for (p, x, y, col, edge_lbl) in all {
+                    let pid = app.whiteboard.doc.alloc_card_id();
+                    let mut pc = WhiteboardCard::new(pid.clone(), CardKind::Primer, p.name.clone(), x, y);
+                    pc.strand = Some(p.strand);
+                    pc.color_tag = col;
+                    pc.sequence = p.full_seq.clone();
+                    pc.annotation = CardAnnotation {
+                        purpose: p.role.clone(),
+                        annealing_temp: format!("{:.1} °C", p.anneal_tm_c),
+                        mutation_note: p.junction.clone(),
+                    };
+                    pc.body = format!(
+                        "Arm {} nt ({}) + Core {} nt | GC {:.1}%",
+                        p.homology_len, p.homology_arm_5p, p.anneal_len, p.gc_percent
+                    );
+                    app.whiteboard.doc.cards.push(pc);
+                    app.whiteboard
+                        .doc
+                        .add_edge(rec_id.clone(), pid, edge_lbl.to_string());
+                }
+                let _ = app.whiteboard.doc.sync_pcr_summary_for_sequence(&rec_id, &app.prefs);
+                app.whiteboard.doc.dirty = true;
+                app.whiteboard.selected_card_id = Some(rec_id);
+                app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+                app.active_tab = WorkspaceTab::Whiteboard;
+                app.set_status(
+                    format!(
+                        "已将重组质粒 '{}' 及连接处同源臂引物对导入白板画布（已自动生成 PCR 总结卡片）。",
+                        res.recombinant_plasmid.name
+                    ),
+                    false,
+                );
+            }
+        }
+        PlasmidUiAction::CopyText(txt, msg) => {
+            ctx.copy_text(txt);
+            app.set_status(msg, false);
         }
         PlasmidUiAction::Status(msg, is_err) => app.set_status(msg, is_err),
     }

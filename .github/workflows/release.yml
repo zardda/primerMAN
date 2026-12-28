@@ -37,13 +37,13 @@ jobs:
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
           & $iscc packaging\windows\primerMAN.iss
-          Get-Item dist\primerMAN-0.4.2-windows-x64-setup.exe
+          Get-Item dist\primerMAN-0.4.3-windows-x64-setup.exe
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: dist/primerMAN-0.4.2-windows-x64-setup.exe
+          path: dist/primerMAN-0.4.3-windows-x64-setup.exe
           if-no-files-found: error
 
   build-macos:
@@ -77,13 +77,13 @@ jobs:
             target/x86_64-apple-darwin/release/primerman-cli
           file target/primerMAN-universal target/primerman-cli-universal
           chmod +x packaging/macos/build_dmg.sh
-          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.4.2-macos-universal.dmg target/primerman-cli-universal
+          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.4.3-macos-universal.dmg target/primerman-cli-universal
 
       - name: Upload macOS installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-installer
-          path: dist/primerMAN-0.4.2-macos-universal.dmg
+          path: dist/primerMAN-0.4.3-macos-universal.dmg
           if-no-files-found: error
 
   publish-release:
@@ -111,18 +111,18 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${TAG}" != v* ]]; then
-            TAG="v0.4.2"
+            TAG="v0.4.3"
           fi
           ls -lh dist/
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              dist/primerMAN-0.4.2-windows-x64-setup.exe \
-              dist/primerMAN-0.4.2-macos-universal.dmg \
+              dist/primerMAN-0.4.3-windows-x64-setup.exe \
+              dist/primerMAN-0.4.3-macos-universal.dmg \
               --clobber
           else
             gh release create "${TAG}" \
-              dist/primerMAN-0.4.2-windows-x64-setup.exe \
-              dist/primerMAN-0.4.2-macos-universal.dmg \
+              dist/primerMAN-0.4.3-windows-x64-setup.exe \
+              dist/primerMAN-0.4.3-macos-universal.dmg \
               --title "primerMAN ${TAG}" \
-              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG} (including bundled primerman-cli). Highlights: direct single-primer Save to Primer DB with custom name and target set selection across all design/search/oligo/KO/mutation views; streamlined Point Mutation Card-Flow removing redundant classic table and text report (retaining clean schematic-only SVG/PNG diagram); and base-by-base primer-aligned local codon comparison (Mut-F 5'->3' and Mut-R 3'<-5' aligned directly to codons, updating live when switching candidate pairs)."
+              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG} (including bundled primerman-cli). Highlights: pull DNA sequences directly from Plasmid Map (custom circular ranges, features, or dual-enzyme intervals) into Whiteboard for screening; live IUPAC/mismatch/RC sequence search with base-level highlighting across Whiteboard cards and Markdown DNA blocks, plus automatic PCR Summary Card (product size bp & recommended Ta) when 2 single primers connect to a Sequence card; dual restriction-site plasmid insertion with live map/feature update, undo, and junction homology-arm insert primers (Insert-F/R); direct Primer Database to Whiteboard import; and Point Mutation direct amino acid-to-amino acid substitution (categorized dropdown list + p.Ala42Lys/A42K/Q50* notation, supporting 1/2/3 bp codon changes with exact primer-to-codon alignment) and cleaner diagram-free view."
           fi

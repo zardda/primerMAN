@@ -221,3 +221,96 @@ fn gateway_attb_primers_bp_and_lr_recombination_chain() {
     assert!(lr.product_plasmid.sequence.contains(&cds));
     assert!(lr.byproduct_plasmid.len() > 0);
 }
+
+#[test]
+fn dual_site_insertion_updates_map_and_designs_two_homology_primer_pairs() {
+    use primerman::bio::cloning::insert_between_restriction_sites;
+    use primerman::model::iupac::reverse_complement;
+    use primerman::model::plasmid::FeatureKind;
+
+    let prefs = Preferences::default();
+    let vec_doc = PlasmidDoc::demo_plasmid();
+    let ecori_pos = vec_doc.sequence.find("GAATTC").expect("EcoRI present") + 1;
+    let hindiii_pos = vec_doc.sequence.find("AAGCTT").expect("HindIII present") + 1;
+
+    // 1. Circular normal shorter-arc insertion between EcoRI and HindIII
+    let insert_seq = "ATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGACGGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAG";
+    let res = insert_between_restriction_sites(
+        &vec_doc,
+        "EcoRI",
+        ecori_pos,
+        "HindIII",
+        hindiii_pos,
+        true,
+        "mTag_Insert",
+        insert_seq,
+        false,
+        FeatureKind::Cds,
+        20,
+        60.0,
+        &prefs,
+    )
+    .expect("dual-site insertion should succeed");
+
+    assert_eq!(res.recombinant_plasmid.topology, Topology::Circular);
+    assert_eq!(res.recombinant_plasmid.len(), res.retained_backbone_len + insert_seq.len());
+    assert_eq!(
+        res.recombinant_plasmid.sequence[res.insert_start_1based - 1..res.insert_end_1based],
+        *insert_seq
+    );
+    assert!(res
+        .recombinant_plasmid
+        .features
+        .iter()
+        .any(|f| f.name == "mTag_Insert" && f.start_1based == res.insert_start_1based));
+    // Retained vector features (AmpR / pUC ori) should still exist in remapped map
+    assert!(res
+        .recombinant_plasmid
+        .features
+        .iter()
+        .any(|f| f.name.to_ascii_lowercase().contains("amp")));
+
+    // Verify Pair 1 (Insert-F/R) homology arms match recombinant vector flanks
+    let rec = &res.recombinant_plasmid;
+    assert_eq!(res.insert_pair.fwd.homology_len, 20);
+    assert_eq!(res.insert_pair.rev.homology_len, 20);
+    let left_vec_arm = rec.slice_circular_0based(
+        (res.insert_start_1based - 1 + rec.len() - 20) % rec.len(),
+        res.insert_start_1based - 1,
+    );
+    let right_vec_arm = rec.slice_circular_0based(
+        res.insert_end_1based % rec.len(),
+        (res.insert_end_1based + 20) % rec.len(),
+    );
+    assert_eq!(res.insert_pair.fwd.homology_arm_5p, left_vec_arm);
+    assert_eq!(res.insert_pair.rev.homology_arm_5p, reverse_complement(&right_vec_arm));
+    assert!(insert_seq.starts_with(&res.insert_pair.fwd.anneal_core_3p));
+    assert!(reverse_complement(insert_seq).starts_with(&res.insert_pair.rev.anneal_core_3p));
+
+    // 2. Linear vector dual-site insertion
+    let mut lin_doc = vec_doc.clone();
+    lin_doc.topology = Topology::Linear;
+    let lin_res = insert_between_restriction_sites(
+        &lin_doc,
+        "EcoRI",
+        ecori_pos,
+        "HindIII",
+        hindiii_pos,
+        true,
+        "Lin_GOI",
+        insert_seq,
+        true,
+        FeatureKind::Reporter,
+        18,
+        60.0,
+        &prefs,
+    )
+    .expect("linear dual-site insertion should succeed");
+    assert_eq!(lin_res.recombinant_plasmid.topology, Topology::Linear);
+    assert_eq!(
+        lin_res.recombinant_plasmid.sequence[lin_res.insert_start_1based - 1..lin_res.insert_end_1based],
+        reverse_complement(insert_seq)
+    );
+    assert_eq!(lin_res.insert_pair.fwd.homology_len, 18);
+    assert_eq!(lin_res.insert_pair.rev.homology_len, 18);
+}
