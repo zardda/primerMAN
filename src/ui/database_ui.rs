@@ -435,36 +435,147 @@ pub fn draw_dialogs(app: &mut PrimerManApp, ctx: &egui::Context) {
     if app.show_db_add_dialog {
         let mut open = app.show_db_add_dialog;
         let mut close_now = false;
-        let title = if app.db_editing_idx.is_some() { "Edit Database Primer" } else { "Add Primer to Database" };
-        egui::Window::new(title).open(&mut open).resizable(false).show(ctx, |ui| {
-            egui::Grid::new("db_add_grid").spacing([8.0, 6.0]).show(ui, |ui| {
-                ui.label("Name:");
-                ui.text_edit_singleline(&mut app.db_add_name);
-                ui.end_row();
-                ui.label("Strand:");
+        let mut save_requested = false;
+        let mut validation_err = None;
+        let is_editing = app.db_editing_idx.is_some();
+        let title = if is_editing {
+            tr(zh, "Edit Database Primer", "编辑引物库条目")
+        } else {
+            tr(zh, "Save Single Primer to Database", "保存单条引物到引物库")
+        };
+        let mut saved_notice: Option<(String, String)> = None;
+
+        egui::Window::new(title)
+            .open(&mut open)
+            .resizable(false)
+            .default_width(440.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("db_add_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 7.0])
+                    .show(ui, |ui| {
+                        if !is_editing && !app.db_store.sets.is_empty() {
+                            ui.label(tr(zh, "Target Set:", "目标引物库:"));
+                            let cur_idx = app
+                                .db_store
+                                .active_idx
+                                .min(app.db_store.sets.len().saturating_sub(1));
+                            let cur_label = format!(
+                                "{} ({})",
+                                app.db_store.sets[cur_idx].name,
+                                app.db_store.sets[cur_idx].primers.len()
+                            );
+                            egui::ComboBox::from_id_salt("db_add_target_set_cb")
+                                .selected_text(cur_label)
+                                .width(260.0)
+                                .show_ui(ui, |ui| {
+                                    for (si, set) in app.db_store.sets.iter().enumerate() {
+                                        let lbl = format!("{} ({})", set.name, set.primers.len());
+                                        ui.selectable_value(&mut app.db_store.active_idx, si, lbl);
+                                    }
+                                });
+                            ui.end_row();
+                        }
+
+                        ui.label(tr(zh, "Custom Name:", "自定义名称:"));
+                        let name_resp = ui.add(
+                            egui::TextEdit::singleline(&mut app.db_add_name)
+                                .desired_width(260.0)
+                                .hint_text(tr(zh, "e.g. GeneA_F1", "例如 GeneA_F1")),
+                        );
+                        if name_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            save_requested = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(tr(zh, "Strand:", "链方向:"));
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut app.db_add_strand,
+                                PrimerStrand::Sense,
+                                tr(zh, "Sense (5'→3')", "正义链 (Sense)"),
+                            );
+                            ui.radio_value(
+                                &mut app.db_add_strand,
+                                PrimerStrand::AntiSense,
+                                tr(zh, "Anti-sense", "反义链 (Anti-sense)"),
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label(tr(zh, "Seq No:", "位置:"));
+                        ui.add(egui::DragValue::new(&mut app.db_add_seq_no));
+                        ui.end_row();
+
+                        ui.label(tr(zh, "Sequence (5'→3'):", "引物序列 (5'→3'):"));
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.db_add_seq)
+                                    .desired_width(340.0)
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            let clean_preview = sanitize_dna(&app.db_add_seq);
+                            if !clean_preview.is_empty() {
+                                let gc = crate::model::iupac::gc_percent(&clean_preview);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} nt · GC {:.1}%",
+                                        clean_preview.len(),
+                                        gc
+                                    ))
+                                    .size(11.0)
+                                    .weak(),
+                                );
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label(tr(zh, "Notes:", "备注:"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.db_add_notes)
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+                    });
+
+                let clean_name = app.db_add_name.trim().to_string();
+                let clean_seq = sanitize_dna(&app.db_add_seq);
+                if clean_name.is_empty() {
+                    validation_err = Some(tr(zh, "Please enter a primer name.", "请输入引物名称。"));
+                } else if clean_seq.is_empty() {
+                    validation_err = Some(tr(zh, "Please enter a valid DNA sequence.", "请输入有效的 DNA 引物序列。"));
+                }
+                if let Some(msg) = validation_err {
+                    ui.add_space(4.0);
+                    ui.colored_label(egui::Color32::from_rgb(200, 55, 50), msg);
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut app.db_add_strand, PrimerStrand::Sense, "Sense");
-                    ui.radio_value(&mut app.db_add_strand, PrimerStrand::AntiSense, "Anti-sense");
+                    let can_save = !clean_name.is_empty() && !clean_seq.is_empty();
+                    if ui
+                        .add_enabled(
+                            can_save,
+                            egui::Button::new(
+                                egui::RichText::new(tr(zh, "Save", "保存入库")).strong(),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        save_requested = true;
+                    }
+                    if ui.button(tr(zh, "Cancel", "取消")).clicked() {
+                        close_now = true;
+                    }
                 });
-                ui.end_row();
-                ui.label("Seq No:");
-                ui.add(egui::DragValue::new(&mut app.db_add_seq_no));
-                ui.end_row();
-                ui.label("Sequence (5'→3'):");
-                ui.text_edit_singleline(&mut app.db_add_seq);
-                ui.end_row();
-                ui.label("Notes:");
-                ui.text_edit_singleline(&mut app.db_add_notes);
-                ui.end_row();
-            });
-            if ui.button("Save").clicked() {
-                let s = sanitize_dna(&app.db_add_seq);
-                if !s.is_empty() && !app.db_add_name.trim().is_empty() {
+
+                if save_requested && !clean_name.is_empty() && !clean_seq.is_empty() {
                     let entry = DatabasePrimer {
-                        name: app.db_add_name.trim().to_string(),
+                        name: clean_name.clone(),
                         strand: app.db_add_strand,
                         seq_no: app.db_add_seq_no,
-                        sequence: s,
+                        sequence: clean_seq,
                         notes: app.db_add_notes.clone(),
                         purification: "Desalt".to_string(),
                     };
@@ -473,12 +584,25 @@ pub fn draw_dialogs(app: &mut PrimerManApp, ctx: &egui::Context) {
                     } else {
                         app.db_store.active_set_mut().primers.push(entry);
                     }
+                    let set_name = app.db_store.active_set().name.clone();
                     let _ = app.db_store.save();
+                    saved_notice = Some((clean_name, set_name));
                     close_now = true;
                 }
-            }
-        });
+            });
+
+        if let Some((saved_name, set_name)) = saved_notice {
+            let msg = if zh {
+                format!("已将引物 '{}' 存入引物库 '{}'", saved_name, set_name)
+            } else {
+                format!("Saved primer '{}' to database '{}'", saved_name, set_name)
+            };
+            app.set_status(msg, false);
+        }
         app.show_db_add_dialog = open && !close_now;
+        if !app.show_db_add_dialog {
+            app.db_editing_idx = None;
+        }
     }
 
     if app.show_order_form {

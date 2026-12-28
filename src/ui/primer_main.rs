@@ -41,7 +41,7 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
             app.sync_multiplex_from_search();
             app.active_tab = WorkspaceTab::Multiplex;
         }
-        if ui.button(tr(zh, "💾 Save to DB", "💾 存入数据库")).clicked() {
+        if ui.button(tr(zh, "💾 Save to DB", "💾 存入引物库(对)")).clicked() {
             if let Some(pair) = app.current_pair.clone() {
                 let set = app.db_store.active_set_mut();
                 let sn = format!("S_{}", pair.sense.seq_no);
@@ -67,7 +67,45 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                     });
                 }
                 let _ = app.db_store.save();
-                app.set_status("Saved current primer pair to database.", false);
+                app.set_status(tr(zh, "Saved current primer pair to database.", "已将当前引物对存入引物库。"), false);
+            }
+        }
+        let has_pair = app.current_pair.is_some();
+        let doc_prefix = app
+            .active_doc()
+            .map(|d| d.name.trim().replace(' ', "_"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Primer".to_string());
+        if ui
+            .add_enabled(has_pair, egui::Button::new(tr(zh, "💾 Save Sense…", "💾 存正义…")))
+            .on_hover_text(tr(zh, "Save single Sense primer to database with custom name", "自定义名称将正义链单条引物存入引物库"))
+            .clicked()
+        {
+            if let Some(pair) = app.current_pair.clone() {
+                let p = pair.sense;
+                app.open_save_single_primer_dialog(
+                    format!("{}_F_{}", doc_prefix, p.seq_no),
+                    PrimerStrand::Sense,
+                    p.seq_no,
+                    p.sequence,
+                    format!("Tm {:.1}°C, GC {:.1}%, Rating {:.1}", p.tm, p.gc_percent, p.rating),
+                );
+            }
+        }
+        if ui
+            .add_enabled(has_pair, egui::Button::new(tr(zh, "💾 Save Anti-sense…", "💾 存反义…")))
+            .on_hover_text(tr(zh, "Save single Anti-sense primer to database with custom name", "自定义名称将反义链单条引物存入引物库"))
+            .clicked()
+        {
+            if let Some(pair) = app.current_pair.clone() {
+                let p = pair.antisense;
+                app.open_save_single_primer_dialog(
+                    format!("{}_R_{}", doc_prefix, p.seq_no),
+                    PrimerStrand::AntiSense,
+                    p.seq_no,
+                    p.sequence,
+                    format!("Tm {:.1}°C, GC {:.1}%, Rating {:.1}", p.tm, p.gc_percent, p.rating),
+                );
             }
         }
         ui.separator();
@@ -274,6 +312,13 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
         return;
     };
 
+    let mut save_single_req: Option<(String, PrimerStrand, i32, String, String)> = None;
+    let doc_prefix_tbl = app
+        .active_doc()
+        .map(|d| d.name.trim().replace(' ', "_"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Primer".to_string());
+
     ui.group(|ui| {
         ui.label(egui::RichText::new(tr(zh, "Table of Properties", "引物属性表")).strong());
         egui::Grid::new("primer_props_grid")
@@ -291,14 +336,15 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                     "µg/OD",
                     "Ta Opt (°C)",
                     tr(zh, "Sequence (5'→3')", "序列 (5'→3')"),
+                    tr(zh, "Action", "操作"),
                 ] {
                     ui.label(egui::RichText::new(h).strong());
                 }
                 ui.end_row();
 
-                for (name, p, col) in [
-                    ("Sense", &pair.sense, egui::Color32::from_rgb(30, 105, 220)),
-                    ("Anti-sense", &pair.antisense, egui::Color32::from_rgb(205, 50, 45)),
+                for (name, p, strand, tag, col) in [
+                    ("Sense", &pair.sense, PrimerStrand::Sense, "F", egui::Color32::from_rgb(30, 105, 220)),
+                    ("Anti-sense", &pair.antisense, PrimerStrand::AntiSense, "R", egui::Color32::from_rgb(205, 50, 45)),
                 ] {
                     ui.colored_label(col, name);
                     ui.label(egui::RichText::new(format!("{:.1}", p.rating)).strong());
@@ -310,6 +356,19 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                     ui.label(format!("{:.1}", p.optical.ug_per_od));
                     ui.label("-");
                     ui.label(egui::RichText::new(&p.sequence).monospace());
+                    if ui
+                        .small_button(tr(zh, "💾 Save…", "💾 命名入库…"))
+                        .on_hover_text(tr(zh, "Send this single primer to Primer DB with a custom name", "自定义名称将此单条引物存入引物库"))
+                        .clicked()
+                    {
+                        save_single_req = Some((
+                            format!("{}_{}_{}", doc_prefix_tbl, tag, p.seq_no),
+                            strand,
+                            p.seq_no,
+                            p.sequence.clone(),
+                            format!("Tm {:.1}°C, GC {:.1}%, Rating {:.1}", p.tm, p.gc_percent, p.rating),
+                        ));
+                    }
                     ui.end_row();
                 }
 
@@ -326,9 +385,13 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                     "ΔTm = {:.1} °C",
                     (pair.sense.tm - pair.antisense.tm).abs()
                 ));
+                ui.label("-");
                 ui.end_row();
             });
     });
+    if let Some((name, strand, seq_no, seq, notes)) = save_single_req {
+        app.open_save_single_primer_dialog(name, strand, seq_no, seq, notes);
+    }
 
     ui.add_space(6.0);
 

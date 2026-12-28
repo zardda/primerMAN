@@ -51,6 +51,12 @@ pub enum PrimerMenuAction {
         seq: String,
         notes: String,
     },
+    SaveToPrimerDbCustom {
+        name: String,
+        strand: PrimerStrand,
+        seq: String,
+        notes: String,
+    },
     SaveToOligoDb {
         name: String,
         seq: String,
@@ -554,10 +560,22 @@ pub fn draw_primer_card_menu(
         }
         if ui
             .small_button(RichText::new("入库").size(10.8))
-            .on_hover_text("存入当前引物数据库 (Primer DB)")
+            .on_hover_text("直接存入当前引物数据库 (Primer DB)")
             .clicked()
         {
             out_actions.push(PrimerMenuAction::SaveToPrimerDb {
+                name: primer_name.to_string(),
+                strand,
+                seq: full_seq.to_string(),
+                notes: notes.to_string(),
+            });
+        }
+        if ui
+            .small_button(RichText::new("命名入库").size(10.8))
+            .on_hover_text("自定义引物名称并存入引物库 (Primer DB)")
+            .clicked()
+        {
+            out_actions.push(PrimerMenuAction::SaveToPrimerDbCustom {
                 name: primer_name.to_string(),
                 strand,
                 seq: full_seq.to_string(),
@@ -621,6 +639,15 @@ pub fn draw_primer_card_menu(
                 ui.label(RichText::new("引物库 / 订购 / 白板").size(11.0).color(muted).strong());
                 if ui.button("📥 存入引物库 (Primer DB)").clicked() {
                     out_actions.push(PrimerMenuAction::SaveToPrimerDb {
+                        name: primer_name.to_string(),
+                        strand,
+                        seq: full_seq.to_string(),
+                        notes: notes.to_string(),
+                    });
+                    ui.close_menu();
+                }
+                if ui.button("✏️ 自定义命名存入引物库…").clicked() {
+                    out_actions.push(PrimerMenuAction::SaveToPrimerDbCustom {
                         name: primer_name.to_string(),
                         strand,
                         seq: full_seq.to_string(),
@@ -844,18 +871,94 @@ fn draw_local_codon_comparison(
     } else {
         Color32::from_rgb(28, 128, 72)
     };
+    let pf_bg = if dark {
+        Color32::from_rgb(24, 62, 46)
+    } else {
+        Color32::from_rgb(219, 244, 229)
+    };
+    let pf_fg = if dark {
+        Color32::from_rgb(126, 226, 168)
+    } else {
+        Color32::from_rgb(22, 108, 62)
+    };
+    let pr_bg = if dark {
+        Color32::from_rgb(26, 52, 82)
+    } else {
+        Color32::from_rgb(222, 236, 255)
+    };
+    let pr_fg = if dark {
+        Color32::from_rgb(138, 198, 255)
+    } else {
+        Color32::from_rgb(22, 84, 168)
+    };
+    let mm_bg = if dark {
+        Color32::from_rgb(86, 60, 18)
+    } else {
+        Color32::from_rgb(255, 240, 198)
+    };
+    let mm_fg = if dark {
+        Color32::from_rgb(255, 206, 112)
+    } else {
+        Color32::from_rgb(148, 86, 8)
+    };
+    let dim_fg = if dark {
+        Color32::from_rgb(104, 116, 130)
+    } else {
+        Color32::from_rgb(150, 160, 174)
+    };
+
+    let p_start = if comp.primer_start_cds > 0 {
+        comp.primer_start_cds
+    } else {
+        comp.window_start_cds
+    };
+    let p_end = if comp.primer_end_cds > 0 {
+        comp.primer_end_cds
+    } else {
+        comp.window_end_cds
+    };
+    let p_len = if comp.primer_len > 0 {
+        comp.primer_len
+    } else {
+        item.pair.len
+    };
 
     ui.label(
         RichText::new(format!(
-            "窗口范围：CDS {}–{} bp（密码子 #{}–#{} · 蓝底=野生型突变碱基 · 红底=突变后碱基/氨基酸变化）",
-            comp.window_start_cds,
-            comp.window_end_cds,
+            "引物对应密码子范围：CDS {}–{} bp（密码子 #{}–#{} · 与 {} / {} {} nt 逐碱基对齐：5'左臂 {} + 突变 1 + 3'右臂 {}）",
+            p_start,
+            p_end,
             comp.codons.first().map(|c| c.codon_pos).unwrap_or(1),
             comp.codons.last().map(|c| c.codon_pos).unwrap_or(1),
+            item.name_f,
+            item.name_r,
+            p_len,
+            item.pair.left_len,
+            item.pair.right_len,
         ))
         .size(11.5)
         .color(muted),
     );
+    if !comp.primer_left_overhang.is_empty()
+        || !comp.primer_right_overhang.is_empty()
+        || comp.crosses_intron
+    {
+        let mut hints = Vec::new();
+        if !comp.primer_left_overhang.is_empty() {
+            hints.push(format!("5'端延伸至CDS前 {} nt ({})", comp.primer_left_overhang.len(), comp.primer_left_overhang));
+        }
+        if !comp.primer_right_overhang.is_empty() {
+            hints.push(format!("3'端延伸至CDS后 {} nt ({})", comp.primer_right_overhang.len(), comp.primer_right_overhang));
+        }
+        if comp.crosses_intron {
+            hints.push("琥珀色碱基=引物跨外显子-内含子边界（基因组序列与剪接CDS不同）".to_string());
+        }
+        ui.label(
+            RichText::new(format!("⚠ {}", hints.join(" · ")))
+                .size(11.2)
+                .color(mm_fg),
+        );
+    }
     ui.add_space(4.0);
 
     egui::Frame::new()
@@ -869,7 +972,7 @@ fn draw_local_codon_comparison(
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             egui::ScrollArea::horizontal()
-                .id_salt(("mut_local_codon_scroll", item.idx))
+                .id_salt(("mut_local_codon_scroll", item.idx, p_len, item.pair.mut_idx_f))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     egui::Grid::new(("mut_codon_matrix", item.idx))
@@ -893,6 +996,7 @@ fn draw_local_codon_comparison(
                             for c in &comp.codons {
                                 let mut job = LayoutJob::default();
                                 for (k, ch) in c.wt_codon.chars().enumerate() {
+                                    let in_primer = c.primer_f_bases[k].is_some();
                                     let fmt = if c.mut_offset_in_codon == Some(k) {
                                         TextFormat {
                                             font_id: FontId::monospace(13.0),
@@ -903,7 +1007,7 @@ fn draw_local_codon_comparison(
                                     } else {
                                         TextFormat {
                                             font_id: FontId::monospace(12.5),
-                                            color: base_fg,
+                                            color: if in_primer { base_fg } else { dim_fg },
                                             ..Default::default()
                                         }
                                     };
@@ -913,8 +1017,78 @@ fn draw_local_codon_comparison(
                             }
                             ui.end_row();
 
-                            // Row 3: Base diff indicator
-                            ui.label(RichText::new("碱基比对").size(11.0).color(muted));
+                            // Row 3: Mut DNA (3-nt codon blocks)
+                            ui.label(RichText::new("Mut DNA 5'→3'").size(11.5).strong().color(mut_hi_fg));
+                            for c in &comp.codons {
+                                let mut job = LayoutJob::default();
+                                for (k, ch) in c.mut_codon.chars().enumerate() {
+                                    let in_primer = c.primer_f_bases[k].is_some();
+                                    let fmt = if c.mut_offset_in_codon == Some(k) {
+                                        TextFormat {
+                                            font_id: FontId::monospace(13.0),
+                                            color: mut_hi_fg,
+                                            background: mut_hi_bg,
+                                            ..Default::default()
+                                        }
+                                    } else {
+                                        TextFormat {
+                                            font_id: FontId::monospace(12.5),
+                                            color: if in_primer { base_fg } else { dim_fg },
+                                            ..Default::default()
+                                        }
+                                    };
+                                    job.append(&ch.to_string(), 0.0, fmt);
+                                }
+                                ui.label(job);
+                            }
+                            ui.end_row();
+
+                            // Row 4: Mut-F (5'→3') aligned directly to codons
+                            ui.label(
+                                RichText::new(format!("{} 5'→3'", item.name_f))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pf_fg),
+                            );
+                            for c in &comp.codons {
+                                let mut job = LayoutJob::default();
+                                for k in 0..3 {
+                                    if let Some(ch) = c.primer_f_bases[k] {
+                                        let (fg, bg) = if c.mut_offset_in_codon == Some(k) {
+                                            (mut_hi_fg, mut_hi_bg)
+                                        } else if c.primer_mismatch_cds[k] {
+                                            (mm_fg, mm_bg)
+                                        } else {
+                                            (pf_fg, pf_bg)
+                                        };
+                                        job.append(
+                                            &ch.to_string(),
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::monospace(12.8),
+                                                color: fg,
+                                                background: bg,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    } else {
+                                        job.append(
+                                            "·",
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::monospace(12.5),
+                                                color: dim_fg,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
+                                }
+                                ui.label(job);
+                            }
+                            ui.end_row();
+
+                            // Row 5: Pairing indicator
+                            ui.label(RichText::new("引物配对").size(11.0).color(muted));
                             for c in &comp.codons {
                                 let mut job = LayoutJob::default();
                                 for k in 0..3 {
@@ -928,13 +1102,23 @@ fn draw_local_codon_comparison(
                                                 ..Default::default()
                                             },
                                         );
-                                    } else {
+                                    } else if c.primer_f_bases[k].is_some() {
                                         job.append(
-                                            "|",
+                                            if c.primer_mismatch_cds[k] { "!" } else { "|" },
                                             0.0,
                                             TextFormat {
                                                 font_id: FontId::monospace(11.5),
-                                                color: muted,
+                                                color: if c.primer_mismatch_cds[k] { mm_fg } else { pf_fg },
+                                                ..Default::default()
+                                            },
+                                        );
+                                    } else {
+                                        job.append(
+                                            " ",
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::monospace(11.5),
+                                                color: dim_fg,
                                                 ..Default::default()
                                             },
                                         );
@@ -944,32 +1128,51 @@ fn draw_local_codon_comparison(
                             }
                             ui.end_row();
 
-                            // Row 4: Mut DNA (3-nt codon blocks)
-                            ui.label(RichText::new("Mut DNA 5'→3'").size(11.5).strong().color(mut_hi_fg));
+                            // Row 6: Mut-R (3'←5' complement) aligned directly beneath Mut-F
+                            ui.label(
+                                RichText::new(format!("{} 3'←5'", item.name_r))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pr_fg),
+                            );
                             for c in &comp.codons {
                                 let mut job = LayoutJob::default();
-                                for (k, ch) in c.mut_codon.chars().enumerate() {
-                                    let fmt = if c.mut_offset_in_codon == Some(k) {
-                                        TextFormat {
-                                            font_id: FontId::monospace(13.0),
-                                            color: mut_hi_fg,
-                                            background: mut_hi_bg,
-                                            ..Default::default()
-                                        }
+                                for k in 0..3 {
+                                    if let Some(ch) = c.primer_r_comp_bases[k] {
+                                        let (fg, bg) = if c.mut_offset_in_codon == Some(k) {
+                                            (mut_hi_fg, mut_hi_bg)
+                                        } else if c.primer_mismatch_cds[k] {
+                                            (mm_fg, mm_bg)
+                                        } else {
+                                            (pr_fg, pr_bg)
+                                        };
+                                        job.append(
+                                            &ch.to_string(),
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::monospace(12.8),
+                                                color: fg,
+                                                background: bg,
+                                                ..Default::default()
+                                            },
+                                        );
                                     } else {
-                                        TextFormat {
-                                            font_id: FontId::monospace(12.5),
-                                            color: base_fg,
-                                            ..Default::default()
-                                        }
-                                    };
-                                    job.append(&ch.to_string(), 0.0, fmt);
+                                        job.append(
+                                            "·",
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::monospace(12.5),
+                                                color: dim_fg,
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
                                 }
                                 ui.label(job);
                             }
                             ui.end_row();
 
-                            // Row 5: WT Protein
+                            // Row 7: WT Protein
                             ui.label(RichText::new("WT  蛋白 (AA)").size(11.5).strong().color(wt_hi_fg));
                             for c in &comp.codons {
                                 let lbl = format!("{}({})", c.wt_aa3, c.wt_aa1);
@@ -987,7 +1190,7 @@ fn draw_local_codon_comparison(
                             }
                             ui.end_row();
 
-                            // Row 6: Mut Protein
+                            // Row 8: Mut Protein
                             ui.label(RichText::new("Mut 蛋白 (AA)").size(11.5).strong().color(mut_hi_fg));
                             for c in &comp.codons {
                                 let lbl = format!("{}({})", c.mut_aa3, c.mut_aa1);
@@ -1014,6 +1217,47 @@ fn draw_local_codon_comparison(
                             ui.end_row();
                         });
                 });
+
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "合成方向 5'→3' · {}：",
+                        item.name_f
+                    ))
+                    .size(11.0)
+                    .strong()
+                    .color(pf_fg),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&item.pair.mark_f)
+                            .monospace()
+                            .size(11.2)
+                            .color(base_fg),
+                    )
+                    .selectable(true),
+                );
+                ui.label(RichText::new(" | ").size(11.0).color(muted));
+                ui.label(
+                    RichText::new(format!(
+                        "{} (反向互补)：",
+                        item.name_r
+                    ))
+                    .size(11.0)
+                    .strong()
+                    .color(pr_fg),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&item.pair.mark_r)
+                            .monospace()
+                            .size(11.2)
+                            .color(base_fg),
+                    )
+                    .selectable(true),
+                );
+            });
         });
 }
 

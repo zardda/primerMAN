@@ -308,6 +308,12 @@ fn draw_search_results(app: &mut PrimerManApp, ctx: &egui::Context) {
     let mut open = app.show_search_results;
     let mut chosen_pair: Option<crate::model::primer::PrimerPairAnalysis> = None;
     let mut chosen_single: Option<(usize, crate::model::primer::PrimerStrand)> = None;
+    let mut save_single: Option<(String, crate::model::primer::PrimerStrand, i32, String, String)> = None;
+    let doc_prefix = app
+        .active_doc()
+        .map(|d| d.name.trim().replace(' ', "_"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Primer".to_string());
 
     egui::Window::new(tr(zh, "Search Results", "引物搜索结果"))
         .open(&mut open)
@@ -391,8 +397,9 @@ fn draw_search_results(app: &mut PrimerManApp, ctx: &egui::Context) {
                         } else {
                             &app.search_results.antisense_primers
                         };
+                        let strand_tag = if tab == 1 { "F" } else { "R" };
                         egui::Grid::new("res_single_grid").striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                            for h in ["Rating", "Pos", "Len", "Tm (°C)", "GC%", "Degen", "Hairpin", "Dimer", "Sequence (5'→3')"] {
+                            for h in ["Rating", "Pos", "Len", "Tm (°C)", "GC%", "Degen", "Hairpin", "Dimer", "Sequence (5'→3')", tr(zh, "Action", "操作")] {
                                 ui.label(egui::RichText::new(h).strong());
                             }
                             ui.end_row();
@@ -408,6 +415,19 @@ fn draw_search_results(app: &mut PrimerManApp, ctx: &egui::Context) {
                                 ui.label(format!("{:.1}", p.worst_hairpin_dg()));
                                 ui.label(format!("{:.1}", p.worst_dimer_dg()));
                                 ui.label(egui::RichText::new(&p.sequence).monospace());
+                                if ui
+                                    .small_button(tr(zh, "💾 Save…", "💾 入库…"))
+                                    .on_hover_text(tr(zh, "Save this single primer to Primer DB with a custom name", "自定义名称存入引物库"))
+                                    .clicked()
+                                {
+                                    save_single = Some((
+                                        format!("{}_{}_{}", doc_prefix, strand_tag, p.seq_no),
+                                        p.strand,
+                                        p.seq_no,
+                                        p.sequence.clone(),
+                                        format!("Tm {:.1}°C, GC {:.1}%, Rating {:.1}", p.tm, p.gc_percent, p.rating),
+                                    ));
+                                }
                                 ui.end_row();
                             }
                         });
@@ -422,5 +442,8 @@ fn draw_search_results(app: &mut PrimerManApp, ctx: &egui::Context) {
     }
     if let Some((pos, strand)) = chosen_single {
         app.select_primer_at(pos, strand);
+    }
+    if let Some((name, strand, seq_no, seq, notes)) = save_single {
+        app.open_save_single_primer_dialog(name, strand, seq_no, seq, notes);
     }
 }

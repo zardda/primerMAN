@@ -165,6 +165,27 @@ fn test_mut_cardflow_candidates_outer_override_and_dna_protein_comparison() {
     assert!(cmp.codons.iter().any(|c| c.is_mutated));
     assert!(!cmp.wt_prop.is_empty());
     assert!(!cmp.mut_prop.is_empty());
+    assert_eq!(cmp.primer_len, m.items[0].pair.len);
+    assert!(cmp.window_start_cds <= cmp.primer_start_cds);
+    assert!(cmp.window_end_cds >= cmp.primer_end_cds);
+    let mut reconstructed_f = cmp.primer_left_overhang.clone();
+    let mut aligned_r_comp = String::new();
+    for c in &cmp.codons {
+        for k in 0..3 {
+            if let Some(ch) = c.primer_f_bases[k] {
+                reconstructed_f.push(ch);
+            }
+            if let Some(ch) = c.primer_r_comp_bases[k] {
+                aligned_r_comp.push(ch);
+            }
+        }
+    }
+    reconstructed_f.push_str(&cmp.primer_right_overhang);
+    assert_eq!(reconstructed_f, m.items[0].pair.seq_f);
+    if cmp.primer_left_overhang.is_empty() && cmp.primer_right_overhang.is_empty() {
+        let rev_r: String = aligned_r_comp.chars().rev().collect();
+        assert_eq!(rev_r, m.items[0].pair.seq_r);
+    }
 
     // Candidate overlap pairs pool should contain the primary pair at index 0
     assert!(!m.items[0].candidates.is_empty());
@@ -172,10 +193,26 @@ fn test_mut_cardflow_candidates_outer_override_and_dna_protein_comparison() {
 
     if m.items[0].candidates.len() >= 2 {
         let alt_seq_f = m.items[0].candidates[1].seq_f.clone();
+        let alt_len = m.items[0].candidates[1].len;
         m.select_candidate_pair(0, 1);
         assert_eq!(m.items[0].pair.seq_f, alt_seq_f);
         assert!(!m.svg.is_empty());
         assert!(!m.text.is_empty());
+        let cmp2 = m.items[0]
+            .seq_comparison
+            .as_ref()
+            .expect("seq_comparison must update after switching candidate pair");
+        assert_eq!(cmp2.primer_len, alt_len);
+        let mut rec_f2 = cmp2.primer_left_overhang.clone();
+        for c in &cmp2.codons {
+            for k in 0..3 {
+                if let Some(ch) = c.primer_f_bases[k] {
+                    rec_f2.push(ch);
+                }
+            }
+        }
+        rec_f2.push_str(&cmp2.primer_right_overhang);
+        assert_eq!(rec_f2, alt_seq_f);
     }
 
     // Replace outer 7F from Primer DB and verify Ta / ΔTm recalculation
@@ -216,13 +253,42 @@ fn test_custom_cds_sanitization_and_direct_mutation_design() {
     assert_eq!(res.mut_cds_all.as_bytes()[198], b'C');
     assert_eq!(res.wt_protein.len(), 120);
     assert_eq!(res.mut_protein_all.len(), 120);
-    assert!(res.items[0].seq_comparison.is_some());
+    let cmp = res.items[0].seq_comparison.as_ref().expect("seq_comparison missing");
+    assert_eq!(cmp.primer_len, res.items[0].pair.len);
+    assert!(cmp.window_start_cds <= cmp.primer_start_cds);
+    assert!(cmp.window_end_cds >= cmp.primer_end_cds);
+    let mut rec_f = cmp.primer_left_overhang.clone();
+    let mut rec_r_comp = String::new();
+    for c in &cmp.codons {
+        for k in 0..3 {
+            if let Some(ch) = c.primer_f_bases[k] {
+                rec_f.push(ch);
+            }
+            if let Some(ch) = c.primer_r_comp_bases[k] {
+                rec_r_comp.push(ch);
+            }
+        }
+    }
+    rec_f.push_str(&cmp.primer_right_overhang);
+    assert_eq!(rec_f, res.items[0].pair.seq_f);
+    assert_eq!(rec_r_comp.chars().rev().collect::<String>(), res.items[0].pair.seq_r);
     assert!(!res.items[0].candidates.is_empty());
 
     if res.items[0].candidates.len() >= 2 {
         let alt_f = res.items[0].candidates[1].seq_f.clone();
         res.select_candidate_pair(0, 1);
         assert_eq!(res.items[0].pair.seq_f, alt_f);
+        let cmp2 = res.items[0].seq_comparison.as_ref().unwrap();
+        let mut rec_f2 = cmp2.primer_left_overhang.clone();
+        for c in &cmp2.codons {
+            for k in 0..3 {
+                if let Some(ch) = c.primer_f_bases[k] {
+                    rec_f2.push(ch);
+                }
+            }
+        }
+        rec_f2.push_str(&cmp2.primer_right_overhang);
+        assert_eq!(rec_f2, alt_f);
     }
 }
 

@@ -91,11 +91,11 @@ Installer packaging scripts and a GitHub Actions release workflow are provided:
 - **Windows local self-extracting installer (`iexpress.exe`)**:
   ```powershell
   .\packaging\windows\build_local_installer.ps1
-  # Produces: dist\primerMAN-0.4.1-windows-x64-setup.exe
+  # Produces: dist\primerMAN-0.4.2-windows-x64-setup.exe
   ```
   Installs both `primerMAN.exe` and `primerman-cli.exe` to `%LOCALAPPDATA%\Programs\primerMAN`, creates Start Menu and Desktop shortcuts, and registers an entry in Windows Installed Apps / Uninstall.
-- **Windows CI installer (Inno Setup) & standalone CLI archive**: `packaging/windows/primerMAN.iss` (built automatically by `.github/workflows/release.yml` on `windows-latest`, producing `primerMAN-0.4.1-windows-x64-setup.exe` and `primerman-cli-0.4.1-windows-x64.zip`).
-- **macOS Universal `.dmg` installer & standalone CLI archive**: `packaging/macos/Info.plist` and `packaging/macos/build_dmg.sh` (built automatically by `.github/workflows/release.yml` on `macos-latest`, producing `primerMAN-0.4.1-macos-universal.dmg` bundling both `primerMAN` and `primerman-cli`, plus `primerman-cli-0.4.1-macos-universal.tar.gz`).
+- **Windows CI installer (Inno Setup) & standalone CLI archive**: `packaging/windows/primerMAN.iss` (built automatically by `.github/workflows/release.yml` on `windows-latest`, producing `primerMAN-0.4.2-windows-x64-setup.exe` and `primerman-cli-0.4.2-windows-x64.zip`).
+- **macOS Universal `.dmg` installer & standalone CLI archive**: `packaging/macos/Info.plist` and `packaging/macos/build_dmg.sh` (built automatically by `.github/workflows/release.yml` on `macos-latest`, producing `primerMAN-0.4.2-macos-universal.dmg` bundling both `primerMAN` and `primerman-cli`, plus `primerman-cli-0.4.2-macos-universal.tar.gz`).
 
 User preferences and primer databases are stored in the OS app-data directory:
 - **Windows**: `%APPDATA%\primerMAN\`

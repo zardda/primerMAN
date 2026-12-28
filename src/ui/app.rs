@@ -910,6 +910,23 @@ impl eframe::App for PrimerManApp {
 }
 
 impl PrimerManApp {
+    pub fn open_save_single_primer_dialog(
+        &mut self,
+        default_name: impl Into<String>,
+        strand: PrimerStrand,
+        seq_no: i32,
+        seq: impl Into<String>,
+        notes: impl Into<String>,
+    ) {
+        self.db_editing_idx = None;
+        self.db_add_name = default_name.into();
+        self.db_add_strand = strand;
+        self.db_add_seq_no = seq_no;
+        self.db_add_seq = crate::model::iupac::sanitize_dna(&seq.into());
+        self.db_add_notes = notes.into();
+        self.show_db_add_dialog = true;
+    }
+
     fn draw_top_bar(&mut self, ctx: &egui::Context) {
         let zh = self.is_zh();
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {

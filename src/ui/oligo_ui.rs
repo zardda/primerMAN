@@ -172,6 +172,23 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                     app.oligo_tools.primer1 = p.sense.sequence.clone();
                 }
             }
+            if ui
+                .add_enabled(
+                    !app.oligo_tools.primer1.trim().is_empty(),
+                    egui::Button::new(tr(zh, "💾 Save to DB…", "💾 命名入库…")),
+                )
+                .on_hover_text(tr(zh, "Save Primer 1 to Primer DB with a custom name", "自定义名称将引物 1 存入引物库"))
+                .clicked()
+            {
+                let seq = app.oligo_tools.primer1.clone();
+                app.open_save_single_primer_dialog(
+                    "Oligo_1",
+                    PrimerStrand::Sense,
+                    0,
+                    seq,
+                    "Saved from Oligo Tools (Primer 1)",
+                );
+            }
             ui.separator();
             ui.label(egui::RichText::new(tr(zh, "Primer 2 (5'→3'):", "引物 2 (5'→3'):")).strong());
             if ui
@@ -188,6 +205,23 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                 if let Some(p) = &app.current_pair {
                     app.oligo_tools.primer2 = p.antisense.sequence.clone();
                 }
+            }
+            if ui
+                .add_enabled(
+                    !app.oligo_tools.primer2.trim().is_empty(),
+                    egui::Button::new(tr(zh, "💾 Save to DB…", "💾 命名入库…")),
+                )
+                .on_hover_text(tr(zh, "Save Primer 2 to Primer DB with a custom name", "自定义名称将引物 2 存入引物库"))
+                .clicked()
+            {
+                let seq = app.oligo_tools.primer2.clone();
+                app.open_save_single_primer_dialog(
+                    "Oligo_2",
+                    PrimerStrand::AntiSense,
+                    0,
+                    seq,
+                    "Saved from Oligo Tools (Primer 2)",
+                );
             }
             if ui.button(tr(zh, "Load Demo Template", "载入示例模板")).clicked() {
                 let id = app.alloc_doc_id();

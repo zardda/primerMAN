@@ -1314,6 +1314,14 @@ fn handle_primer_menu_action(
                 app.set_status(msg, false);
             }
         }
+        PrimerMenuAction::SaveToPrimerDbCustom {
+            name,
+            strand,
+            seq,
+            notes,
+        } => {
+            app.open_save_single_primer_dialog(name, strand, 0, seq, notes);
+        }
         PrimerMenuAction::SaveToOligoDb { name, seq, notes } => {
             let exists = app
                 .oligo_tools

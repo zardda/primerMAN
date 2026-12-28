@@ -43,6 +43,7 @@ pub fn draw_window(app: &mut PrimerManApp, ctx: &egui::Context) {
     let mut do_analyze = false;
     let mut do_prime = false;
     let mut do_apply = false;
+    let mut do_save_db = false;
     let mut open_paste = false;
 
     egui::Window::new(tr(zh, "Edit Primer (Site-Directed Mutagenesis)", "编辑引物（定点突变分析）"))
@@ -117,6 +118,16 @@ pub fn draw_window(app: &mut PrimerManApp, ctx: &egui::Context) {
                 }
                 if ui.button(tr(zh, "Apply to Main", "应用到主界面")).clicked() {
                     do_apply = true;
+                }
+                let can_save_db = !sanitize_dna(&app.edit_primer.seq_text).is_empty();
+                if ui
+                    .add_enabled(
+                        can_save_db,
+                        egui::Button::new(tr(zh, "💾 Save to Primer DB…", "💾 命名存入引物库…")),
+                    )
+                    .clicked()
+                {
+                    do_save_db = true;
                 }
             });
 
@@ -223,6 +234,35 @@ pub fn draw_window(app: &mut PrimerManApp, ctx: &egui::Context) {
                     app.set_status("Applied edited primer to main view.", false);
                 }
             }
+        }
+    }
+
+    if do_save_db {
+        let seq = sanitize_dna(&app.edit_primer.seq_text);
+        if !seq.is_empty() {
+            let prefix = app
+                .active_doc()
+                .map(|d| d.name.trim().replace(' ', "_"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Primer".to_string());
+            let tag = match app.edit_primer.strand {
+                PrimerStrand::Sense => "S",
+                PrimerStrand::AntiSense => "AS",
+            };
+            let notes = app
+                .edit_primer
+                .analysis
+                .as_ref()
+                .map(|a| format!("Tm {:.1}°C, GC {:.1}%, Rating {:.1}", a.tm, a.gc_percent, a.rating))
+                .unwrap_or_else(|| "Saved from Edit Primer".to_string());
+            let default_name = format!("{}_{}_{}", prefix, tag, app.edit_primer.pos_seq_no);
+            app.open_save_single_primer_dialog(
+                default_name,
+                app.edit_primer.strand,
+                app.edit_primer.pos_seq_no,
+                seq,
+                notes,
+            );
         }
     }
 

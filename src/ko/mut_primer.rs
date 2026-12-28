@@ -127,6 +127,14 @@ pub struct CodonComparison {
     pub mut_aa1: char,
     pub is_mutated: bool,
     pub mut_offset_in_codon: Option<usize>,
+    #[serde(default)]
+    pub primer_f_bases: [Option<char>; 3],
+    #[serde(default)]
+    pub primer_r_comp_bases: [Option<char>; 3],
+    #[serde(default)]
+    pub primer_f_pos: [Option<usize>; 3],
+    #[serde(default)]
+    pub primer_mismatch_cds: [bool; 3],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +144,18 @@ pub struct MutSeqComparison {
     pub codons: Vec<CodonComparison>,
     pub wt_prop: String,
     pub mut_prop: String,
+    #[serde(default)]
+    pub primer_start_cds: usize,
+    #[serde(default)]
+    pub primer_end_cds: usize,
+    #[serde(default)]
+    pub primer_len: usize,
+    #[serde(default)]
+    pub primer_left_overhang: String,
+    #[serde(default)]
+    pub primer_right_overhang: String,
+    #[serde(default)]
+    pub crosses_intron: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,7 +470,12 @@ fn has_run_5(s: &str) -> bool {
         .any(|w| matches!(w[0], b'A' | b'C' | b'G' | b'T') && w.iter().all(|&x| x == w[0]))
 }
 
-fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Option<MutSeqComparison> {
+fn build_mut_seq_comparison(
+    cds_seq: &[u8],
+    pos: usize,
+    mut_base: char,
+    pair: &OverlapPair,
+) -> Option<MutSeqComparison> {
     if pos == 0 || pos > cds_seq.len() || cds_seq.len() < 3 {
         return None;
     }
@@ -460,12 +485,42 @@ fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Optio
         return None;
     }
     let offset = (pos - 1) % 3;
-    let start_c = c_idx.saturating_sub(5);
-    let end_c = (c_idx + 6).min(total_codons); // exclusive
+    let seq_f_bytes: Vec<u8> = pair.seq_f.bytes().map(|b| b.to_ascii_uppercase()).collect();
+    let rev_r_bytes: Vec<u8> = pair
+        .seq_r
+        .bytes()
+        .rev()
+        .map(|b| b.to_ascii_uppercase())
+        .collect();
+    let primer_len = seq_f_bytes.len();
+    let mut_idx_f = pair.mut_idx_f.min(primer_len.saturating_sub(1));
 
-    let mut codons = Vec::with_capacity(end_c - start_c);
+    let signed_start = pos as isize - mut_idx_f as isize;
+    let signed_end = pos as isize + (primer_len.saturating_sub(1 + mut_idx_f)) as isize;
+
+    let mut primer_left_overhang = String::new();
+    let mut primer_right_overhang = String::new();
+    for (pi, &b) in seq_f_bytes.iter().enumerate() {
+        let cds_p = pos as isize + (pi as isize - mut_idx_f as isize);
+        if cds_p < 1 {
+            primer_left_overhang.push(b as char);
+        } else if cds_p > cds_seq.len() as isize {
+            primer_right_overhang.push(b as char);
+        }
+    }
+
+    let primer_start_cds = signed_start.max(1) as usize;
+    let primer_end_cds = signed_end.min(cds_seq.len() as isize).max(1) as usize;
+
+    let start_c = ((primer_start_cds - 1) / 3).min(c_idx);
+    let end_c = (((primer_end_cds - 1) / 3) + 1)
+        .max(c_idx + 1)
+        .min(total_codons); // exclusive
+
+    let mut codons = Vec::with_capacity(end_c.saturating_sub(start_c));
     let mut wt_prop = String::new();
     let mut mut_prop = String::new();
+    let mut crosses_intron = false;
 
     for ci in start_c..end_c {
         let b0 = ci * 3;
@@ -478,6 +533,7 @@ fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Optio
         } else {
             wt_c.clone()
         };
+        let mut_c_bytes = mut_c.as_bytes();
         let wt_aa3 = codon_aa(&wt_c).to_string();
         let wt_aa1 = codon_aa1(&wt_c);
         let mut_aa3 = codon_aa(&mut_c).to_string();
@@ -486,6 +542,30 @@ fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Optio
             wt_prop = aa_property_zh(wt_aa1).to_string();
             mut_prop = aa_property_zh(mut_aa1).to_string();
         }
+
+        let mut primer_f_bases = [None; 3];
+        let mut primer_r_comp_bases = [None; 3];
+        let mut primer_f_pos = [None; 3];
+        let mut primer_mismatch_cds = [false; 3];
+
+        for k in 0..3 {
+            let cds_1 = b0 + k + 1;
+            let p_idx = mut_idx_f as isize + (cds_1 as isize - pos as isize);
+            if p_idx >= 0 && (p_idx as usize) < primer_len {
+                let pi = p_idx as usize;
+                let fb = seq_f_bytes[pi];
+                primer_f_bases[k] = Some(fb as char);
+                if let Some(&rb) = rev_r_bytes.get(pi) {
+                    primer_r_comp_bases[k] = Some(rb as char);
+                }
+                primer_f_pos[k] = Some(pi + 1);
+                if fb != mut_c_bytes[k] {
+                    primer_mismatch_cds[k] = true;
+                    crosses_intron = true;
+                }
+            }
+        }
+
         codons.push(CodonComparison {
             codon_pos: ci + 1,
             cds_start_1based: b0 + 1,
@@ -497,6 +577,10 @@ fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Optio
             mut_aa1,
             is_mutated: is_mut,
             mut_offset_in_codon: if is_mut { Some(offset) } else { None },
+            primer_f_bases,
+            primer_r_comp_bases,
+            primer_f_pos,
+            primer_mismatch_cds,
         });
     }
 
@@ -506,6 +590,12 @@ fn build_mut_seq_comparison(cds_seq: &[u8], pos: usize, mut_base: char) -> Optio
         codons,
         wt_prop,
         mut_prop,
+        primer_start_cds,
+        primer_end_cds,
+        primer_len,
+        primer_left_overhang,
+        primer_right_overhang,
+        crosses_intron,
     })
 }
 
@@ -856,9 +946,9 @@ pub fn design_mutations_from_cds(
         mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
         let g_pos = pos as i64;
         let aa = aa_change(&cds_bytes, pos, m.mut_base);
-        let seq_comparison = build_mut_seq_comparison(&cds_bytes, pos, m.mut_base);
         let (pair, candidates) =
             pick_overlap_candidates(&cds_bytes, g_pos, '+', m.mut_base, thermo, 60.0, 60.0)?;
+        let seq_comparison = build_mut_seq_comparison(&cds_bytes, pos, m.mut_base, &pair);
 
         let mut notes = Vec::new();
         if aa.kind == "nonsense" {
@@ -1027,11 +1117,11 @@ pub fn design_mutations(
         mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
         let g_pos = cmap.coords[pos - 1];
         let aa = aa_change(&cmap.cds_seq, pos, m.mut_base);
-        let seq_comparison = build_mut_seq_comparison(&cmap.cds_seq, pos, m.mut_base);
         let tgt_f = r8.as_ref().map(|x| round_n(x.tm, 1)).unwrap_or(60.0);
         let tgt_r = f7.as_ref().map(|x| round_n(x.tm, 1)).unwrap_or(60.0);
         let (pair, candidates) =
             pick_overlap_candidates(ch, g_pos, strand, m.mut_base, thermo, tgt_f, tgt_r)?;
+        let seq_comparison = build_mut_seq_comparison(&cmap.cds_seq, pos, m.mut_base, &pair);
         let sd = splice_dist(&cmap.segs, g_pos);
         let mut notes = Vec::new();
         if sd <= 5 {
@@ -1156,6 +1246,10 @@ impl MutResult {
             return;
         };
         item.pair = cand;
+        if let Some(mb) = item.mut_base.chars().next() {
+            item.seq_comparison =
+                build_mut_seq_comparison(self.wt_cds.as_bytes(), item.pos, mb, &item.pair);
+        }
         self.recalc_item_outer_metrics(item_idx);
         self.svg = build_mut_svg(self, 1000);
         self.text = render_mut(self);
