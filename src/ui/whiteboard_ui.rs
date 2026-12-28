@@ -5,9 +5,10 @@ use crate::model::database::DatabasePrimer;
 use crate::model::iupac::{complement_seq, reverse_complement, sanitize_dna};
 use crate::model::md_note::{
     apply_highlight_annotation, demo_freeform_markdown, extract_annotations,
-    extract_primary_dna_from_block, insert_rc_below_query, insert_rc_below_range,
-    is_card_whiteboard_markdown, looks_like_dna_fragment, parse_markdown_blocks,
-    remove_annotation_by_index, strip_highlight_in_range, HighlightColor, InlineSpan, MdBlock,
+    extract_primary_dna_from_block, extract_selected_dna_for_manager, insert_rc_below_query,
+    insert_rc_below_range, is_card_whiteboard_markdown, looks_like_dna_fragment,
+    parse_markdown_blocks, remove_annotation_by_index, strip_highlight_in_range, HighlightColor,
+    InlineSpan, MdBlock,
 };
 use crate::model::primer::PrimerStrand;
 use crate::model::sequence::SequenceDocument;
@@ -2994,6 +2995,10 @@ fn draw_freeform_document_mode(
             .freeform_sel_range
             .map(|(s, e)| s != e)
             .unwrap_or(false);
+        let selected_dna_pkg = wb.freeform_sel_range.and_then(|(s, e)| {
+            extract_selected_dna_for_manager(&wb.freeform_md, s, e, &wb.pending_note_text)
+        });
+        let has_dna_sel = selected_dna_pkg.is_some();
 
         if ui
             .add_enabled(
@@ -3154,6 +3159,26 @@ fn draw_freeform_document_mode(
                         false,
                     ));
                 }
+            }
+        }
+
+        if ui
+            .add_enabled(
+                has_dna_sel,
+                egui::Button::new(
+                    egui::RichText::new(tr(zh, "📁 Send to Seq Manager", "📁 发送到序列管理"))
+                        .strong(),
+                ),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Send the selected DNA sequence directly to the Sequence Manager module (uses note input or nearest heading as name)",
+                "将选中的 DNA 序列直接发送到「序列管理」模块（优先以批注栏文字或最近标题命名）",
+            ))
+            .clicked()
+        {
+            if let Some((name, seq, desc)) = selected_dna_pkg {
+                actions.push(WhiteboardAction::SendToSeqManager { name, desc, seq });
             }
         }
 
@@ -3391,13 +3416,18 @@ fn draw_freeform_editor(
                 ui.label(
                     egui::RichText::new(tr(
                         zh,
-                        "(Select text to Highlight or Insert RC Below)",
-                        "（拖选文字或序列即可加亮批注 / 下方插入反向互补）",
+                        "(Select DNA/text to Highlight, Insert RC Below, or Send to Sequence Manager)",
+                        "（拖选文字或序列可加亮批注、下方插入反向互补或直接发送到「序列管理」）",
                     ))
                     .small()
                     .color(egui::Color32::GRAY),
                 );
             });
+
+            let mut ctx_send_seq: Option<(String, String, String)> = None;
+            let mut ctx_insert_rc = false;
+            let mut ctx_highlight = false;
+            let mut ctx_copy_rc: Option<String> = None;
 
             egui::ScrollArea::vertical()
                 .id_salt("wb_freeform_editor_scroll")
@@ -3420,7 +3450,153 @@ fn draw_freeform_editor(
                             wb.freeform_sel_range = Some((r.start, r.end));
                         }
                     }
+
+                    let sel_for_menu = wb.freeform_sel_range.and_then(|(s, e)| {
+                        extract_selected_dna_for_manager(
+                            &wb.freeform_md,
+                            s,
+                            e,
+                            &wb.pending_note_text,
+                        )
+                    });
+                    let has_any_sel = wb
+                        .freeform_sel_range
+                        .map(|(s, e)| s != e)
+                        .unwrap_or(false);
+
+                    output.response.context_menu(|ui| {
+                        if let Some((name, seq, desc)) = sel_for_menu.clone() {
+                            let rc_seq = reverse_complement(&seq);
+                            if ui
+                                .button(format!(
+                                    "📁 {} ({} bp)",
+                                    tr(
+                                        zh,
+                                        "Send Selected DNA to Sequence Manager",
+                                        "发送选中序列到「序列管理」"
+                                    ),
+                                    seq.len()
+                                ))
+                                .clicked()
+                            {
+                                ctx_send_seq = Some((name.clone(), desc.clone(), seq.clone()));
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(format!(
+                                    "📁 {} ({} bp)",
+                                    tr(
+                                        zh,
+                                        "Send Reverse Complement (RC) to Sequence Manager",
+                                        "发送反向互补 (RC) 到「序列管理」"
+                                    ),
+                                    rc_seq.len()
+                                ))
+                                .clicked()
+                            {
+                                ctx_send_seq = Some((
+                                    format!("{}_RC", name),
+                                    format!("{} [5'->3' Reverse Complement]", desc),
+                                    rc_seq.clone(),
+                                ));
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(tr(
+                                    zh,
+                                    "🔁 Insert Reverse Complement Below",
+                                    "🔁 在下方插入反向互补",
+                                ))
+                                .clicked()
+                            {
+                                ctx_insert_rc = true;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(tr(zh, "📋 Copy 5'->3' RC", "📋 复制 5'→3' 反向互补"))
+                                .clicked()
+                            {
+                                ctx_copy_rc = Some(rc_seq);
+                                ui.close_menu();
+                            }
+                        } else {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    zh,
+                                    "Select a DNA sequence (≥2 bp) to send to Sequence Manager",
+                                    "拖选一段 DNA 序列（≥2 bp）后可直接发送到「序列管理」",
+                                ))
+                                .small()
+                                .color(egui::Color32::GRAY),
+                            );
+                        }
+                        if has_any_sel {
+                            ui.separator();
+                            if ui
+                                .button(tr(zh, "🖍 Highlight & Annotate", "🖍 加亮批注选中文本"))
+                                .clicked()
+                            {
+                                ctx_highlight = true;
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
+
+            if let Some((name, desc, seq)) = ctx_send_seq {
+                actions.push(WhiteboardAction::SendToSeqManager { name, desc, seq });
+            }
+            if let Some(rc_str) = ctx_copy_rc {
+                actions.push(WhiteboardAction::CopyText(
+                    rc_str.clone(),
+                    format!("Copied 5'->3' RC ({} bp).", rc_str.len()),
+                ));
+            }
+            if ctx_insert_rc {
+                if let Some((s, e)) = wb.freeform_sel_range {
+                    if let Ok((updated, _)) = insert_rc_below_range(
+                        &wb.freeform_md,
+                        s,
+                        e,
+                        wb.show_comp_strand_in_preview,
+                        prefs,
+                    ) {
+                        wb.freeform_md = updated;
+                        wb.freeform_dirty = true;
+                        actions.push(WhiteboardAction::Status(
+                            tr(
+                                zh,
+                                "Inserted reverse complement below selected line.",
+                                "已在选中序列下方插入反向互补。",
+                            )
+                            .to_string(),
+                            false,
+                        ));
+                    }
+                }
+            }
+            if ctx_highlight {
+                if let Some((s, e)) = wb.freeform_sel_range {
+                    let updated = apply_highlight_annotation(
+                        &wb.freeform_md,
+                        s,
+                        e,
+                        wb.active_highlight_color,
+                        &wb.pending_note_text,
+                    );
+                    if updated != wb.freeform_md {
+                        wb.freeform_md = updated;
+                        wb.freeform_dirty = true;
+                        wb.pending_note_text.clear();
+                        wb.freeform_sel_range = None;
+                        actions.push(WhiteboardAction::Status(
+                            tr(zh, "Applied highlight annotation.", "已添加加亮批注。").to_string(),
+                            false,
+                        ));
+                    }
+                }
+            }
 
             ui.add_space(4.0);
 
@@ -3429,6 +3605,14 @@ fn draw_freeform_editor(
                 let comp = complement_seq(&sel_dna);
                 let rc = reverse_complement(&sel_dna);
                 let m = compute_live_metrics(&sel_dna, prefs);
+                let smart_pkg = wb.freeform_sel_range.and_then(|(s, e)| {
+                    extract_selected_dna_for_manager(
+                        &wb.freeform_md,
+                        s,
+                        e,
+                        &wb.pending_note_text,
+                    )
+                });
                 let bg = if dark {
                     egui::Color32::from_rgb(26, 36, 48)
                 } else {
@@ -3536,11 +3720,56 @@ fn draw_freeform_editor(
                                 ));
                             }
                             if ui
+                                .small_button(tr(zh, "📁 Send to Seq Manager", "📁 发送到序列管理"))
+                                .on_hover_text(tr(
+                                    zh,
+                                    "Send selected DNA directly into Sequence Manager",
+                                    "将当前选中的 DNA 序列直接发送到「序列管理」模块",
+                                ))
+                                .clicked()
+                            {
+                                let (name, seq, desc) = smart_pkg.clone().unwrap_or_else(|| {
+                                    (
+                                        format!("MD_Selection_{}bp", sel_dna.len()),
+                                        sel_dna.clone(),
+                                        "Selected from Markdown Note".to_string(),
+                                    )
+                                });
+                                actions.push(WhiteboardAction::SendToSeqManager { name, desc, seq });
+                            }
+                            if ui
+                                .small_button(tr(zh, "📁 Send RC to Seq Mgr", "📁 发送RC到序列管理"))
+                                .on_hover_text(tr(
+                                    zh,
+                                    "Send 5'->3' Reverse Complement of selected DNA directly into Sequence Manager",
+                                    "将选中序列的 5'→3' 反向互补直接发送到「序列管理」模块",
+                                ))
+                                .clicked()
+                            {
+                                let (base_name, _, base_desc) =
+                                    smart_pkg.clone().unwrap_or_else(|| {
+                                        (
+                                            format!("MD_Selection_{}bp", sel_dna.len()),
+                                            sel_dna.clone(),
+                                            "Selected from Markdown Note".to_string(),
+                                        )
+                                    });
+                                actions.push(WhiteboardAction::SendToSeqManager {
+                                    name: format!("{}_RC", base_name),
+                                    desc: format!("{} [5'->3' Reverse Complement]", base_desc),
+                                    seq: rc.clone(),
+                                });
+                            }
+                            if ui
                                 .small_button(tr(zh, "🎯 Primer Design", "🎯 引物设计"))
                                 .clicked()
                             {
+                                let name = smart_pkg
+                                    .as_ref()
+                                    .map(|(n, _, _)| n.clone())
+                                    .unwrap_or_else(|| "MD_Selection".to_string());
                                 actions.push(WhiteboardAction::SendToPrimerDesign {
-                                    name: "MD_Selection".to_string(),
+                                    name,
                                     seq: sel_dna.clone(),
                                     strand: PrimerStrand::Sense,
                                     is_template: sel_dna.len() > 70,
@@ -3557,21 +3786,15 @@ fn draw_freeform_editor(
                                 });
                             }
                             if ui
-                                .small_button(tr(zh, "📁 Seq Manager", "📁 序列管理"))
-                                .clicked()
-                            {
-                                actions.push(WhiteboardAction::SendToSeqManager {
-                                    name: "MD_Selection".to_string(),
-                                    desc: "Selected from Markdown Note".to_string(),
-                                    seq: sel_dna.clone(),
-                                });
-                            }
-                            if ui
                                 .small_button(tr(zh, "💾 Primer DB", "💾 存入引物库"))
                                 .clicked()
                             {
+                                let name = smart_pkg
+                                    .as_ref()
+                                    .map(|(n, _, _)| n.clone())
+                                    .unwrap_or_else(|| format!("MD_Primer_{}bp", sel_dna.len()));
                                 actions.push(WhiteboardAction::SendToPrimerDb {
-                                    name: format!("MD_Primer_{}bp", sel_dna.len()),
+                                    name,
                                     strand: PrimerStrand::Sense,
                                     seq: sel_dna.clone(),
                                     notes: "Saved from Markdown Note".to_string(),
@@ -3596,8 +3819,8 @@ fn draw_freeform_editor(
                 ui.label(
                     egui::RichText::new(tr(
                         zh,
-                        "Tip: Drag-select any text to Highlight/Annotate, or select any DNA bases to preview & insert its Reverse Complement below.",
-                        "提示：拖选任意文本可一键加亮批注；拖选任意 DNA 序列将在下方实时显示反向互补并支持一键写入。",
+                        "Tip: Drag-select text to Highlight/Annotate, or select any DNA segment to preview RC below or send directly to Sequence Manager.",
+                        "提示：拖选任意文本可一键加亮批注；拖选任意 DNA 序列将在下方实时显示反向互补，并可一键发送到「序列管理」模块。",
                     ))
                     .small()
                     .color(egui::Color32::GRAY),
@@ -3929,6 +4152,21 @@ fn draw_inline_highlighted_dna_rc(
                                                 format!("Copied RC of highlight #{} ({} bp).", index, rc.len()),
                                             ));
                                         }
+                                        if ui
+                                            .small_button(tr(zh, "📁 Seq Mgr", "📁 发送到序列管理"))
+                                            .on_hover_text(tr(
+                                                zh,
+                                                "Send highlighted DNA sequence directly to Sequence Manager",
+                                                "将此加亮 DNA 序列直接发送到「序列管理」模块",
+                                            ))
+                                            .clicked()
+                                        {
+                                            actions.push(WhiteboardAction::SendToSeqManager {
+                                                name: format!("MD_Highlight_{}_{}bp", index, clean.len()),
+                                                desc: format!("Highlighted DNA #{} from Markdown Note ({} bp)", index, clean.len()),
+                                                seq: clean.clone(),
+                                            });
+                                        }
                                     });
                                 });
                             });
@@ -4038,7 +4276,15 @@ fn draw_dna_rc_card(
                         partner_seq: Some(rc.to_string()),
                     });
                 }
-                if ui.small_button(tr(zh, "📁 Seq", "📁 序列")).clicked() {
+                if ui
+                    .small_button(tr(zh, "📁 Send to Seq Mgr", "📁 发送到序列管理"))
+                    .on_hover_text(tr(
+                        zh,
+                        "Send this DNA block directly to Sequence Manager",
+                        "将此 DNA 序列直接发送到「序列管理」模块",
+                    ))
+                    .clicked()
+                {
                     actions.push(WhiteboardAction::SendToSeqManager {
                         name: format!("MD_{}_{}bp", tag, clean.len()),
                         desc: "Sent from Markdown Note".to_string(),
@@ -4288,6 +4534,43 @@ fn draw_annotations_drawer(
                                                 rc.clone(),
                                                 format!("Copied RC ({} bp).", rc.len()),
                                             ));
+                                        }
+                                        if ui
+                                            .small_button(tr(zh, "📁 Seq", "📁 序列管理"))
+                                            .on_hover_text(tr(
+                                                zh,
+                                                "Send highlighted DNA sequence directly to Sequence Manager",
+                                                "将此加亮 DNA 序列直接发送到「序列管理」模块",
+                                            ))
+                                            .clicked()
+                                        {
+                                            let seq_name = if ann.note.trim().is_empty() {
+                                                format!("MD_Note_{}_{}bp", ann.index, clean.len())
+                                            } else {
+                                                ann.note
+                                                    .trim()
+                                                    .split_whitespace()
+                                                    .collect::<Vec<_>>()
+                                                    .join("_")
+                                                    .chars()
+                                                    .take(30)
+                                                    .collect()
+                                            };
+                                            actions.push(WhiteboardAction::SendToSeqManager {
+                                                name: seq_name,
+                                                desc: format!(
+                                                    "Highlight #{} (L{}, {} bp){}",
+                                                    ann.index,
+                                                    ann.line_no,
+                                                    clean.len(),
+                                                    if ann.note.trim().is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!(" — {}", ann.note.trim())
+                                                    }
+                                                ),
+                                                seq: clean.clone(),
+                                            });
                                         }
                                         if ui.small_button("🌀").on_hover_text("Zuker MFE").clicked() {
                                             actions.push(WhiteboardAction::SendToZukerFold {

@@ -1,6 +1,7 @@
 use crate::bio::restriction::RestrictionAnalysisResult;
 use crate::model::iupac::sanitize_dna;
 use crate::model::plasmid::{FeatureKind, FeatureStrand, PlasmidDoc, PlasmidFeature, Topology};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 /// Parse a GenBank (`.gb` / `.gbk`) record into a full `PlasmidDoc` including topology,
@@ -497,6 +498,283 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupedCutSite {
+    pub pos_0based: usize,
+    pub enzyme_names: Vec<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CircularLabelPlacement {
+    pub pos_0based: usize,
+    pub label: String,
+    pub on_right: bool,
+    pub anchor_x: f64,
+    pub anchor_y: f64,
+    pub elbow_x: f64,
+    pub elbow_y: f64,
+    pub label_x: f64,
+    pub label_y: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinearLabelPlacement {
+    pub pos_0based: usize,
+    pub cut_x: f64,
+    pub label_x: f64,
+    pub lane: usize,
+    pub label: String,
+}
+
+/// Filter restriction hits by either an explicit custom enzyme whitelist (`allowed_enzymes`)
+/// or a cut-count cap (`max_cuts_per_enzyme`), then group enzymes cutting at the exact same
+/// 0-based nucleotide coordinate so isoschizomers never stack on top of each other.
+pub fn group_restriction_cuts(
+    cuts: &RestrictionAnalysisResult,
+    max_cuts_per_enzyme: usize,
+    allowed_enzymes: Option<&HashSet<String>>,
+) -> Vec<GroupedCutSite> {
+    let mut by_pos: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for hit in &cuts.hits {
+        if let Some(allowed) = allowed_enzymes {
+            if !allowed.contains(&hit.enzyme.name) {
+                continue;
+            }
+        } else if max_cuts_per_enzyme > 0 && hit.sites.len() > max_cuts_per_enzyme {
+            continue;
+        }
+        for s in &hit.sites {
+            let entry = by_pos.entry(s.pos_0based).or_default();
+            if !entry.iter().any(|n| n == &hit.enzyme.name) {
+                entry.push(hit.enzyme.name.clone());
+            }
+        }
+    }
+
+    by_pos
+        .into_iter()
+        .map(|(pos_0based, mut names)| {
+            names.sort();
+            let label = if names.len() <= 2 {
+                format!("{} ({})", names.join(" / "), pos_0based + 1)
+            } else {
+                format!(
+                    "{} / {} +{} ({})",
+                    names[0],
+                    names[1],
+                    names.len() - 2,
+                    pos_0based + 1
+                )
+            };
+            GroupedCutSite {
+                pos_0based,
+                enzyme_names: names,
+                label,
+            }
+        })
+        .collect()
+}
+
+/// Compute collision-free two-sided (left/right) callout placements with elbow leader lines
+/// around a circular plasmid map. Guarantees minimum vertical spacing `min_dy` between
+/// adjacent labels on the same side when vertical budget allows.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_circular_cut_labels(
+    sites: &[GroupedCutSite],
+    seq_len: usize,
+    rot_rad: f64,
+    cx: f64,
+    cy: f64,
+    base_r: f64,
+    elbow_r: f64,
+    min_dy: f64,
+    min_y: f64,
+    max_y: f64,
+) -> Vec<CircularLabelPlacement> {
+    if sites.is_empty() || seq_len == 0 {
+        return Vec::new();
+    }
+    let n = seq_len as f64;
+    let mut right_side: Vec<CircularLabelPlacement> = Vec::new();
+    let mut left_side: Vec<CircularLabelPlacement> = Vec::new();
+
+    for site in sites {
+        let ang = (site.pos_0based as f64 / n) * std::f64::consts::TAU
+            - std::f64::consts::FRAC_PI_2
+            + rot_rad;
+        let cos_a = ang.cos();
+        let sin_a = ang.sin();
+        let on_right = cos_a >= 0.0;
+        let anchor_x = cx + (base_r + 2.0) * cos_a;
+        let anchor_y = cy + (base_r + 2.0) * sin_a;
+        let elbow_x = cx + elbow_r * cos_a;
+        let elbow_y = cy + elbow_r * sin_a;
+
+        let item = CircularLabelPlacement {
+            pos_0based: site.pos_0based,
+            label: site.label.clone(),
+            on_right,
+            anchor_x,
+            anchor_y,
+            elbow_x,
+            elbow_y,
+            label_x: elbow_x,
+            label_y: elbow_y,
+        };
+        if on_right {
+            right_side.push(item);
+        } else {
+            left_side.push(item);
+        }
+    }
+
+    let relax_side = |items: &mut Vec<CircularLabelPlacement>, is_right: bool| {
+        if items.is_empty() {
+            return;
+        }
+        items.sort_by(|a, b| {
+            a.elbow_y
+                .partial_cmp(&b.elbow_y)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let avail_h = (max_y - min_y).max(min_dy);
+        let eff_dy = if items.len() > 1 {
+            let needed = (items.len() - 1) as f64 * min_dy;
+            if needed > avail_h {
+                (avail_h / (items.len() - 1) as f64).max(8.5)
+            } else {
+                min_dy
+            }
+        } else {
+            min_dy
+        };
+
+        // Forward pass: push overlapping labels downward
+        items[0].label_y = items[0].elbow_y.clamp(min_y, max_y);
+        for i in 1..items.len() {
+            let prev_y = items[i - 1].label_y;
+            items[i].label_y = items[i].elbow_y.max(prev_y + eff_dy);
+        }
+
+        // Backward pass: clamp bottom edge and push upward if needed
+        let last_idx = items.len() - 1;
+        if items[last_idx].label_y > max_y {
+            items[last_idx].label_y = max_y;
+            for i in (0..last_idx).rev() {
+                let next_y = items[i + 1].label_y;
+                if items[i].label_y > next_y - eff_dy {
+                    items[i].label_y = next_y - eff_dy;
+                }
+            }
+        }
+
+        // If top got pushed above min_y, redistribute smoothly from min_y downward
+        if items[0].label_y < min_y {
+            items[0].label_y = min_y;
+            for i in 1..items.len() {
+                let prev_y = items[i - 1].label_y;
+                if items[i].label_y < prev_y + eff_dy {
+                    items[i].label_y = prev_y + eff_dy;
+                }
+            }
+        }
+
+        // Compute contour-hugging outer X coordinate so leader elbows stay clean
+        let outer_r = elbow_r + 12.0;
+        for it in items.iter_mut() {
+            let dy = it.label_y - cy;
+            let rad_dx = (outer_r * outer_r - dy * dy).max(0.0).sqrt();
+            if is_right {
+                let contour_x = cx + rad_dx.max(base_r * 0.28);
+                it.label_x = contour_x.max(it.elbow_x + 10.0);
+            } else {
+                let contour_x = cx - rad_dx.max(base_r * 0.28);
+                it.label_x = contour_x.min(it.elbow_x - 10.0);
+            }
+        }
+    };
+
+    relax_side(&mut right_side, true);
+    relax_side(&mut left_side, false);
+
+    right_side.extend(left_side);
+    right_side
+}
+
+/// Pack restriction cut labels above a linear plasmid backbone into horizontal lanes
+/// using greedy interval scheduling so no two labels in the same lane overlap.
+pub fn layout_linear_cut_labels(
+    items: &[(usize, f64, String)],
+    char_w_px: f64,
+    pad_px: f64,
+    min_x: f64,
+    max_x: f64,
+    max_lanes: usize,
+) -> Vec<LinearLabelPlacement> {
+    let mut sorted: Vec<(usize, f64, String)> = items.to_vec();
+    sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut lane_right_edges: Vec<f64> = Vec::new();
+    let mut out = Vec::with_capacity(sorted.len());
+    let cap = max_lanes.max(1);
+
+    for (pos_0based, cut_x, label) in sorted {
+        let est_w = (label.chars().count() as f64) * char_w_px + pad_px;
+        let half_w = est_w * 0.5;
+        let clamped_min = min_x + half_w;
+        let clamped_max = (max_x - half_w).max(clamped_min);
+        let mut label_x = cut_x.clamp(clamped_min, clamped_max);
+        let mut left = label_x - half_w;
+        let mut right = label_x + half_w;
+
+        let mut chosen_lane: Option<usize> = None;
+        for (li, edge) in lane_right_edges.iter().enumerate() {
+            if *edge <= left {
+                chosen_lane = Some(li);
+                break;
+            }
+        }
+
+        let lane = if let Some(li) = chosen_lane {
+            lane_right_edges[li] = right;
+            li
+        } else if lane_right_edges.len() < cap {
+            let li = lane_right_edges.len();
+            lane_right_edges.push(right);
+            li
+        } else {
+            // Pick the lane with the smallest occupied right edge and shift right if possible
+            let (li, min_edge) = lane_right_edges
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(i, &e)| (i, e))
+                .unwrap_or((0, min_x));
+            if left < min_edge {
+                let shift = min_edge - left;
+                label_x = (label_x + shift).min(clamped_max);
+                left = label_x - half_w;
+                right = label_x + half_w;
+                let _ = left;
+            }
+            lane_right_edges[li] = lane_right_edges[li].max(right);
+            li
+        };
+
+        out.push(LinearLabelPlacement {
+            pos_0based,
+            cut_x,
+            label_x,
+            lane,
+            label,
+        });
+    }
+
+    out
+}
+
 /// Export a publication-quality vector SVG of the plasmid map (circular or linear).
 pub fn export_plasmid_svg(
     doc: &PlasmidDoc,
@@ -504,11 +782,23 @@ pub fn export_plasmid_svg(
     max_cuts_per_enzyme: usize,
     force_linear: bool,
 ) -> String {
+    export_plasmid_svg_filtered(doc, cuts, max_cuts_per_enzyme, None, force_linear)
+}
+
+/// Export a vector SVG of the plasmid map with optional explicit custom enzyme whitelist
+/// and collision-free enzyme label callouts.
+pub fn export_plasmid_svg_filtered(
+    doc: &PlasmidDoc,
+    cuts: Option<&RestrictionAnalysisResult>,
+    max_cuts_per_enzyme: usize,
+    allowed_enzymes: Option<&HashSet<String>>,
+    force_linear: bool,
+) -> String {
     let n = doc.len().max(1);
     if force_linear || doc.topology == Topology::Linear {
-        export_linear_plasmid_svg(doc, cuts, max_cuts_per_enzyme)
+        export_linear_plasmid_svg(doc, cuts, max_cuts_per_enzyme, allowed_enzymes)
     } else {
-        export_circular_plasmid_svg(doc, n, cuts, max_cuts_per_enzyme)
+        export_circular_plasmid_svg(doc, n, cuts, max_cuts_per_enzyme, allowed_enzymes)
     }
 }
 
@@ -517,9 +807,15 @@ fn export_circular_plasmid_svg(
     n: usize,
     cuts: Option<&RestrictionAnalysisResult>,
     max_cuts_per_enzyme: usize,
+    allowed_enzymes: Option<&HashSet<String>>,
 ) -> String {
-    let w = 860.0_f64;
-    let h = 760.0_f64;
+    let grouped = cuts
+        .map(|res| group_restriction_cuts(res, max_cuts_per_enzyme, allowed_enzymes))
+        .unwrap_or_default();
+
+    let w = 960.0_f64;
+    let est_side = (grouped.len() / 2 + 2) as f64;
+    let h = (760.0_f64).max(est_side * 16.0 + 140.0);
     let cx = w * 0.5;
     let cy = h * 0.5;
     let base_r = 210.0_f64;
@@ -584,7 +880,7 @@ fn export_circular_plasmid_svg(
             x0, y0, r, r, large_arc, x1, y1, f.color_hex()
         ));
         let mid_a = a0 + sweep * 0.5;
-        let lbl_r = base_r + 64.0 + lane * 12.0;
+        let lbl_r = base_r + 58.0 + lane * 12.0;
         let tx = cx + lbl_r * mid_a.cos();
         let ty = cy + lbl_r * mid_a.sin();
         let anchor = if mid_a.cos() >= 0.0 { "start" } else { "end" };
@@ -594,38 +890,33 @@ fn export_circular_plasmid_svg(
         ));
     }
 
-    // Restriction enzyme callouts
-    if let Some(res) = cuts {
-        let mut cut_labels: Vec<(usize, String)> = Vec::new();
-        for hit in &res.hits {
-            if max_cuts_per_enzyme > 0 && hit.sites.len() > max_cuts_per_enzyme {
-                continue;
-            }
-            for s in &hit.sites {
-                cut_labels.push((s.pos_0based, format!("{} ({})", hit.enzyme.name, s.pos_0based + 1)));
-            }
-        }
-        cut_labels.sort_by_key(|(p, _)| *p);
-        for (i, (p, lbl)) in cut_labels.iter().take(48).enumerate() {
-            let ang = (*p as f64 / n as f64) * std::f64::consts::TAU - std::f64::consts::FRAC_PI_2;
-            let x1 = cx + (base_r + 2.0) * ang.cos();
-            let y1 = cy + (base_r + 2.0) * ang.sin();
-            let r_out = base_r + 98.0 + ((i % 2) as f64) * 16.0;
-            let x2 = cx + r_out * ang.cos();
-            let y2 = cy + r_out * ang.sin();
-            let anchor = if ang.cos() >= 0.0 { "start" } else { "end" };
-            svg.push_str(&format!(
-                "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#94a3b8\" stroke-width=\"0.9\" stroke-dasharray=\"2,2\"/>\n",
-                x1, y1, x2, y2
-            ));
-            svg.push_str(&format!(
-                "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"10\" fill=\"#0f172a\" text-anchor=\"{}\">{}</text>\n",
-                x2 + if ang.cos() >= 0.0 { 4.0 } else { -4.0 },
-                y2 + 3.0,
-                anchor,
-                xml_escape(lbl)
-            ));
-        }
+    // Collision-free restriction enzyme elbow callouts
+    let placements = layout_circular_cut_labels(
+        &grouped,
+        n,
+        0.0,
+        cx,
+        cy,
+        base_r,
+        base_r + 84.0,
+        14.0,
+        24.0,
+        h - 24.0,
+    );
+    for pl in &placements {
+        let anchor = if pl.on_right { "start" } else { "end" };
+        let tx = pl.label_x + if pl.on_right { 4.0 } else { -4.0 };
+        svg.push_str(&format!(
+            "<polyline points=\"{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}\" fill=\"none\" stroke=\"#94a3b8\" stroke-width=\"0.9\"/>\n",
+            pl.anchor_x, pl.anchor_y, pl.elbow_x, pl.elbow_y, pl.label_x, pl.label_y
+        ));
+        svg.push_str(&format!(
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"10\" fill=\"#0f172a\" text-anchor=\"{}\" dominant-baseline=\"middle\">{}</text>\n",
+            tx,
+            pl.label_y,
+            anchor,
+            xml_escape(&pl.label)
+        ));
     }
 
     // Center title
@@ -645,14 +936,29 @@ fn export_linear_plasmid_svg(
     doc: &PlasmidDoc,
     cuts: Option<&RestrictionAnalysisResult>,
     max_cuts_per_enzyme: usize,
+    allowed_enzymes: Option<&HashSet<String>>,
 ) -> String {
-    let w = 960.0_f64;
-    let h = 340.0_f64;
-    let pad_l = 50.0_f64;
-    let pad_r = 50.0_f64;
+    let w = 980.0_f64;
+    let pad_l = 52.0_f64;
+    let pad_r = 52.0_f64;
     let track_w = w - pad_l - pad_r;
-    let backbone_y = 175.0_f64;
     let n = doc.len().max(1) as f64;
+
+    let grouped = cuts
+        .map(|res| group_restriction_cuts(res, max_cuts_per_enzyme, allowed_enzymes))
+        .unwrap_or_default();
+    let lin_items: Vec<(usize, f64, String)> = grouped
+        .iter()
+        .map(|g| {
+            let x = pad_l + (g.pos_0based as f64 / n) * track_w;
+            (g.pos_0based, x, g.label.clone())
+        })
+        .collect();
+    let placements = layout_linear_cut_labels(&lin_items, 6.1, 12.0, 12.0, w - 12.0, 10);
+    let max_lane = placements.iter().map(|p| p.lane).max().unwrap_or(0);
+    let top_space = 72.0 + ((max_lane + 1) as f64) * 18.0;
+    let backbone_y = top_space.max(150.0);
+    let h = backbone_y + 180.0;
 
     let mut svg = String::new();
     svg.push_str(&format!(
@@ -661,7 +967,7 @@ fn export_linear_plasmid_svg(
     ));
     svg.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n");
     svg.push_str(&format!(
-        "<text x=\"{:.1}\" y=\"30\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"700\" fill=\"#0f172a\">{} ({} bp | GC {:.1}% | {})</text>\n",
+        "<text x=\"{:.1}\" y=\"28\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"700\" fill=\"#0f172a\">{} ({} bp | GC {:.1}% | {})</text>\n",
         pad_l,
         xml_escape(&doc.name),
         doc.len(),
@@ -697,7 +1003,7 @@ fn export_linear_plasmid_svg(
         let x0 = pad_l + ((f.start_1based.saturating_sub(1)) as f64 / n) * track_w;
         let x1 = pad_l + (f.end_1based as f64 / n) * track_w;
         let rw = (x1 - x0).max(4.0);
-        let y = backbone_y + 34.0 + ((idx % 4) as f64) * 26.0;
+        let y = backbone_y + 36.0 + ((idx % 4) as f64) * 28.0;
         svg.push_str(&format!(
             "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"14\" rx=\"3\" fill=\"{}\"/>\n",
             x0, y, rw, f.color_hex()
@@ -708,27 +1014,31 @@ fn export_linear_plasmid_svg(
         ));
     }
 
-    // Restriction sites above backbone
-    if let Some(res) = cuts {
-        let mut idx = 0usize;
-        for hit in &res.hits {
-            if max_cuts_per_enzyme > 0 && hit.sites.len() > max_cuts_per_enzyme {
-                continue;
-            }
-            for s in &hit.sites {
-                let x = pad_l + (s.pos_0based as f64 / n) * track_w;
-                let y_top = backbone_y - 26.0 - ((idx % 4) as f64) * 20.0;
-                svg.push_str(&format!(
-                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#94a3b8\" stroke-width=\"1\"/>\n",
-                    x, backbone_y, x, y_top
-                ));
-                svg.push_str(&format!(
-                    "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"9.5\" fill=\"#0f172a\" text-anchor=\"middle\">{} ({})</text>\n",
-                    x, y_top - 3.0, xml_escape(&hit.enzyme.name), s.pos_0based + 1
-                ));
-                idx += 1;
-            }
+    // Collision-free restriction sites above backbone
+    for pl in &placements {
+        let y_top = backbone_y - 22.0 - (pl.lane as f64) * 18.0;
+        if (pl.label_x - pl.cut_x).abs() > 1.5 {
+            svg.push_str(&format!(
+                "<polyline points=\"{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}\" fill=\"none\" stroke=\"#94a3b8\" stroke-width=\"0.9\"/>\n",
+                pl.cut_x,
+                backbone_y,
+                pl.cut_x,
+                y_top + 6.0,
+                pl.label_x,
+                y_top + 6.0
+            ));
+        } else {
+            svg.push_str(&format!(
+                "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#94a3b8\" stroke-width=\"0.9\"/>\n",
+                pl.cut_x, backbone_y, pl.cut_x, y_top + 6.0
+            ));
         }
+        svg.push_str(&format!(
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"9.5\" fill=\"#0f172a\" text-anchor=\"middle\">{}</text>\n",
+            pl.label_x,
+            y_top + 1.0,
+            xml_escape(&pl.label)
+        ));
     }
 
     svg.push_str("</svg>\n");

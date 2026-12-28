@@ -2,12 +2,15 @@ use primerman::bio::auto_annotate::{
     auto_annotate_plasmid, builtin_feature_library, detect_orfs, AutoAnnotateOptions,
 };
 use primerman::bio::plasmid_io::{
-    export_plasmid_svg, load_plasmid_from_file, load_plasmid_from_str, parse_genbank_plasmid,
-    parse_primerman_dna_json, save_plasmid_to_file, to_genbank, to_primerman_dna_json,
+    export_plasmid_svg, export_plasmid_svg_filtered, group_restriction_cuts,
+    layout_circular_cut_labels, layout_linear_cut_labels, load_plasmid_from_file,
+    load_plasmid_from_str, parse_genbank_plasmid, parse_primerman_dna_json, save_plasmid_to_file,
+    to_genbank, to_primerman_dna_json, GroupedCutSite,
 };
 use primerman::bio::restriction::analyze_restriction_sites;
 use primerman::model::enzyme::load_embedded_enzymes;
 use primerman::model::plasmid::{FeatureKind, FeatureStrand, PlasmidDoc, PlasmidFeature, Topology};
+use std::collections::HashSet;
 
 #[test]
 fn genbank_roundtrip_preserves_topology_features_and_origin_wrap() {
@@ -95,7 +98,7 @@ fn primerman_dna_json_file_roundtrip_and_auto_detect() {
 fn circular_slicing_and_feature_remapping() {
     let doc = PlasmidDoc::demo_plasmid();
     let len = doc.len();
-    let wrapped = doc.slice_circular_0based(len - 10, 10);
+    let wrapped = doc.slice_circular_1based(len - 9, 10);
     assert_eq!(wrapped.len(), 20);
     assert_eq!(&wrapped[..10], &doc.sequence[len - 10..]);
     assert_eq!(&wrapped[10..], &doc.sequence[..10]);
@@ -160,3 +163,157 @@ fn svg_plasmid_map_exports_circular_and_linear() {
     assert!(svg_lin.contains("</svg>"));
     assert!(svg_lin.contains("pUC19-EGFP"));
 }
+
+#[test]
+fn custom_enzyme_whitelist_and_isoschizomer_grouping() {
+    let doc = PlasmidDoc::demo_plasmid();
+    let mut enzymes = load_embedded_enzymes();
+    for e in &mut enzymes {
+        e.selected = true;
+    }
+    let cuts = analyze_restriction_sites(&doc.sequence, 1, &enzymes);
+
+    // Pick first two distinct cutting enzymes from the analysis
+    let mut picked: Vec<String> = cuts
+        .hits
+        .iter()
+        .filter(|h| !h.sites.is_empty())
+        .map(|h| h.enzyme.name.clone())
+        .collect();
+    picked.sort();
+    picked.dedup();
+    assert!(picked.len() >= 2, "Demo plasmid should have >= 2 cutting enzymes");
+
+    let whitelist: HashSet<String> = picked.iter().take(2).cloned().collect();
+    let grouped = group_restriction_cuts(&cuts, 0, Some(&whitelist));
+    assert!(!grouped.is_empty(), "Whitelist grouping should yield >= 1 site");
+    for site in &grouped {
+        for name in &site.enzyme_names {
+            assert!(
+                whitelist.contains(name),
+                "Grouped cut site contained non-whitelisted enzyme {}",
+                name
+            );
+        }
+    }
+
+    // Empty whitelist should produce zero sites
+    let empty: HashSet<String> = HashSet::new();
+    assert!(group_restriction_cuts(&cuts, 1, Some(&empty)).is_empty());
+}
+
+#[test]
+fn circular_and_linear_cut_label_layout_prevent_overlap() {
+    // 8 densely clustered cut sites within a 140 bp window on the right side of a 3000 bp plasmid
+    let dense_sites: Vec<GroupedCutSite> = (0..8)
+        .map(|i| GroupedCutSite {
+            pos_0based: 600 + i * 20,
+            enzyme_names: vec![format!("Enz{}", i + 1)],
+            label: format!("Enz{} ({})", i + 1, 601 + i * 20),
+        })
+        .collect();
+
+    let min_dy = 15.0;
+    let placed_circ = layout_circular_cut_labels(
+        &dense_sites,
+        3000,
+        0.0,
+        360.0,
+        360.0,
+        150.0,
+        180.0,
+        min_dy,
+        40.0,
+        680.0,
+    );
+    assert_eq!(placed_circ.len(), dense_sites.len());
+
+    let mut right_ys: Vec<f64> = placed_circ
+        .iter()
+        .filter(|p| p.on_right)
+        .map(|p| p.label_y)
+        .collect();
+    right_ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    for w in right_ys.windows(2) {
+        assert!(
+            w[1] - w[0] >= min_dy - 1e-6,
+            "Circular labels overlapped vertically: y0={}, y1={}, min_dy={}",
+            w[0],
+            w[1],
+            min_dy
+        );
+    }
+
+    // Linear map collision test: 6 labels clustered around x = 200..225 px
+    let linear_items: Vec<(usize, f64, String)> = (0..6)
+        .map(|i| (100 + i * 10, 200.0 + (i as f64) * 5.0, format!("EcoR{} ({})", i + 1, 101 + i * 10)))
+        .collect();
+    let placed_lin = layout_linear_cut_labels(&linear_items, 6.4, 10.0, 40.0, 900.0, 6);
+    assert_eq!(placed_lin.len(), linear_items.len());
+    let max_lane = placed_lin.iter().map(|p| p.lane).max().unwrap_or(0);
+    assert!(
+        max_lane >= 2,
+        "Tightly clustered linear labels should be stacked into multiple lanes, got max_lane={}",
+        max_lane
+    );
+    // Verify no two labels assigned to the exact same lane overlap horizontally
+    for i in 0..placed_lin.len() {
+        for j in (i + 1)..placed_lin.len() {
+            if placed_lin[i].lane == placed_lin[j].lane {
+                let wi = (placed_lin[i].label.chars().count() as f64) * 6.4 + 10.0;
+                let wj = (placed_lin[j].label.chars().count() as f64) * 6.4 + 10.0;
+                let ri = placed_lin[i].label_x + wi * 0.5;
+                let lj = placed_lin[j].label_x - wj * 0.5;
+                let rj = placed_lin[j].label_x + wj * 0.5;
+                let li = placed_lin[i].label_x - wi * 0.5;
+                assert!(
+                    ri <= lj + 1e-6 || rj <= li + 1e-6,
+                    "Linear labels overlapped in lane {}: '{}' vs '{}'",
+                    placed_lin[i].lane,
+                    placed_lin[i].label,
+                    placed_lin[j].label
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn filtered_svg_export_respects_custom_enzymes() {
+    let doc = PlasmidDoc::demo_plasmid();
+    let mut enzymes = load_embedded_enzymes();
+    for e in &mut enzymes {
+        e.selected = true;
+    }
+    let cuts = analyze_restriction_sites(&doc.sequence, 1, &enzymes);
+
+    let single_cutters: Vec<String> = cuts
+        .hits
+        .iter()
+        .filter(|h| h.sites.len() == 1)
+        .map(|h| h.enzyme.name.clone())
+        .collect();
+    if single_cutters.len() >= 2 {
+        let kept = &single_cutters[0];
+        let excluded = &single_cutters[1];
+        let mut wl = HashSet::new();
+        wl.insert(kept.clone());
+
+        let svg_circ = export_plasmid_svg_filtered(&doc, Some(&cuts), 1, Some(&wl), false);
+        assert!(svg_circ.contains(kept), "Circular SVG should contain selected enzyme {}", kept);
+        assert!(
+            !svg_circ.contains(&format!("{} (", excluded)),
+            "Circular SVG should omit unselected enzyme {}",
+            excluded
+        );
+
+        let svg_lin = export_plasmid_svg_filtered(&doc, Some(&cuts), 1, Some(&wl), true);
+        assert!(svg_lin.contains(kept), "Linear SVG should contain selected enzyme {}", kept);
+        assert!(
+            !svg_lin.contains(&format!("{} (", excluded)),
+            "Linear SVG should omit unselected enzyme {}",
+            excluded
+        );
+    }
+}
+

@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 BIN_PATH="${1:-${REPO_ROOT}/target/release/primerMAN}"
-OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.4.0-macos-universal.dmg}"
+OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.4.1-macos-universal.dmg}"
 CLI_BIN_PATH="${3:-}"
 
 if [[ ! -f "${BIN_PATH}" ]]; then
@@ -34,6 +34,10 @@ for doc in LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt README.md con
         cp "${REPO_ROOT}/${doc}" "${APP_DIR}/Contents/Resources/${doc}"
     fi
 done
+if [[ -f "${REPO_ROOT}/docs/AI_CLI_GUIDE.md" ]]; then
+    mkdir -p "${APP_DIR}/Contents/Resources/docs"
+    cp "${REPO_ROOT}/docs/AI_CLI_GUIDE.md" "${APP_DIR}/Contents/Resources/docs/AI_CLI_GUIDE.md"
+fi
 
 if [[ -d "${REPO_ROOT}/data" ]]; then
     mkdir -p "${APP_DIR}/Contents/Resources/data"

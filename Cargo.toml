@@ -1,6 +1,6 @@
 [package]
 name = "primerman"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "primerMAN - Open-source Rust + egui primer design, Split-Marker knockout, and sequence analysis suite"
 license = "MIT"

@@ -2,7 +2,9 @@ use primerman::ko::config::Config;
 use primerman::ko::engine::{design_gene, Primer, PRIMER_ORDER};
 use primerman::ko::genome::GenomeDataset;
 use primerman::ko::mut_primer::{
-    aa_property_zh, codon_aa1, design_mutations, translate_cds_1letter,
+    aa_property_zh, codon_aa1, codon_aa3, design_mutations, design_mutations_from_cds,
+    load_transcript_cds_preview, resolve_gene_or_transcript, sanitize_cds_input,
+    translate_cds_1letter,
 };
 use primerman::ko::thermo::{ThermoBackend, ThermoCalc};
 use std::collections::HashSet;
@@ -16,6 +18,8 @@ fn test_codon_translation_and_aa_properties() {
     assert_eq!(codon_aa1("TAG"), '*');
     assert_eq!(codon_aa1("TGA"), '*');
     assert_eq!(codon_aa1("NNN"), '?');
+    assert_eq!(codon_aa3("ATG"), "Met");
+    assert_eq!(codon_aa3("TAA"), "Stop");
 
     assert_eq!(aa_property_zh('M'), "疏水/非极性");
     assert_eq!(aa_property_zh('S'), "极性不带电");
@@ -185,4 +189,69 @@ fn test_mut_cardflow_candidates_outer_override_and_dna_protein_comparison() {
     assert!((m.f7.as_ref().unwrap().tm - 59.2).abs() < 0.05);
     assert!(m.items[0].ta_left.is_some());
     assert!(m.items[0].dtm_left.is_some());
+}
+
+#[test]
+fn test_custom_cds_sanitization_and_direct_mutation_design() {
+    let raw_fasta = ">EGFP_CDS synthetic\n\
+        AUGGUGAGCAAGGGCGAGGAGCUGUUCACCGGGGUGGUGCCCAUCCUGGUCGAGCUGGAC\n\
+        GGCGACGUAAACGGCCACAAGUUCAGCGUGUCCGGCGAGGGCGAGGGCGAUGCCACCUAC\n\
+        GGCAAGCUGACCCUGAAGUUCAUCUGCACCACCGGCAAGCUGCCCGUGCCCUGGCCCACC\n\
+        CUCGUGACCACCCUGACCUACGGCGUGCAGUGCUUCAGCCGCUACCCCGACCACAUGAAG\n\
+        CAGCACGACUUCUUCAAGUCCGCCAUGCCCGAAGGCUACGUCCAGGAGCGCACCAUCUUC\n\
+        UUCAAGGACGACGGCAACUACAAGACCCGCGCCGAGGUGAAGUUCGAGGGCGACACCCUG\n";
+    let clean = sanitize_cds_input(raw_fasta);
+    assert_eq!(clean.len(), 360);
+    assert!(clean.starts_with("ATGGTGAGCAAG"));
+    assert!(!clean.contains('U'));
+
+    let thermo = ThermoCalc::new(ThermoBackend::SantaLucia);
+    let mut res =
+        design_mutations_from_cds("EGFP", "EGFP_T1", raw_fasta, "199T>C", &thermo).unwrap();
+    assert_eq!(res.gene, "EGFP");
+    assert_eq!(res.tx, "EGFP_T1");
+    assert_eq!(res.cds_len, 360);
+    assert_eq!(res.items.len(), 1);
+    assert_eq!(res.wt_cds.as_bytes()[198], b'T');
+    assert_eq!(res.mut_cds_all.as_bytes()[198], b'C');
+    assert_eq!(res.wt_protein.len(), 120);
+    assert_eq!(res.mut_protein_all.len(), 120);
+    assert!(res.items[0].seq_comparison.is_some());
+    assert!(!res.items[0].candidates.is_empty());
+
+    if res.items[0].candidates.len() >= 2 {
+        let alt_f = res.items[0].candidates[1].seq_f.clone();
+        res.select_candidate_pair(0, 1);
+        assert_eq!(res.items[0].pair.seq_f, alt_f);
+    }
+}
+
+#[test]
+fn test_direct_transcript_id_resolution_and_cds_preview() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fa = root.join("data").join("genome.fa.gz");
+    let ann = root.join("data").join("ann.gff3.gz");
+    let ds = GenomeDataset::load(&fa, &ann).unwrap();
+
+    // Load by gene ID first to get a valid transcript ID
+    let (prev_by_gene, tx_list) = load_transcript_cds_preview(&ds, "FG2G33560", None).unwrap();
+    assert_eq!(prev_by_gene.gene, "FG2G33560");
+    assert!(!prev_by_gene.cds_seq.is_empty());
+    assert_eq!(
+        prev_by_gene.protein_1letter,
+        translate_cds_1letter(prev_by_gene.cds_seq.as_bytes())
+    );
+    assert!(!tx_list.is_empty());
+
+    // Now resolve and preview directly using the transcript ID
+    let direct_tx = prev_by_gene.tx.clone();
+    let (resolved_g, resolved_tx) =
+        resolve_gene_or_transcript(&ds, &direct_tx).expect("direct transcript ID should resolve");
+    assert_eq!(resolved_g, "FG2G33560");
+    assert_eq!(resolved_tx.as_deref(), Some(direct_tx.as_str()));
+
+    let (prev_by_tx, _) = load_transcript_cds_preview(&ds, &direct_tx, None).unwrap();
+    assert_eq!(prev_by_tx.tx, direct_tx);
+    assert_eq!(prev_by_tx.cds_seq, prev_by_gene.cds_seq);
+    assert!(!prev_by_tx.from_custom_cds);
 }

@@ -994,6 +994,95 @@ pub fn insert_rc_below_query(
     insert_rc_below_range(md, s, e, include_comp, prefs)
 }
 
+/// Derive a clean Sequence Manager document name from an optional user note hint or the
+/// nearest preceding Markdown heading before `char_start`.
+pub fn derive_selection_seq_name(
+    md: &str,
+    char_start: usize,
+    note_hint: &str,
+    seq_len: usize,
+) -> String {
+    let sanitize_name = |raw: &str, max_chars: usize| -> String {
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join("_");
+        collapsed.chars().take(max_chars).collect()
+    };
+
+    let hint_clean = sanitize_name(note_hint, 32);
+    if !hint_clean.is_empty() {
+        return hint_clean;
+    }
+
+    let prefix: String = md.chars().take(char_start).collect();
+    let mut nearest_heading: Option<String> = None;
+    for line in prefix.lines() {
+        let t = line.trim();
+        if t.starts_with('#') {
+            let h = t.trim_start_matches('#').trim();
+            if !h.is_empty() {
+                nearest_heading = Some(h.to_string());
+            }
+        }
+    }
+
+    if let Some(h) = nearest_heading {
+        let h_clean = sanitize_name(&h, 24);
+        if !h_clean.is_empty() {
+            return format!("{}_{}bp", h_clean, seq_len);
+        }
+    }
+
+    format!("MD_Selection_{}bp", seq_len)
+}
+
+/// Extract a sanitized DNA sequence from a character range `[char_start, char_end)` in a
+/// freeform Markdown document, returning `(name, clean_dna, description)` ready to send
+/// directly into the Sequence Manager module. Returns `None` if fewer than 2 valid DNA bases
+/// are selected.
+pub fn extract_selected_dna_for_manager(
+    md: &str,
+    char_start: usize,
+    char_end: usize,
+    note_hint: &str,
+) -> Option<(String, String, String)> {
+    let (s, e) = if char_start <= char_end {
+        (char_start, char_end)
+    } else {
+        (char_end, char_start)
+    };
+    if s == e {
+        return None;
+    }
+    let frag = slice_char_range(md, s, e);
+    let clean = sanitize_dna(&frag);
+    if clean.len() < 2 {
+        return None;
+    }
+    let line_no = md.chars().take(s).filter(|&c| c == '\n').count() + 1;
+    let name = derive_selection_seq_name(md, s, note_hint, clean.len());
+    let desc = if note_hint.trim().is_empty() {
+        format!("Selected from Markdown Note (L{}, {} bp)", line_no, clean.len())
+    } else {
+        format!(
+            "Selected from Markdown Note (L{}, {} bp) — {}",
+            line_no,
+            clean.len(),
+            note_hint.trim()
+        )
+    };
+    Some((name, clean, desc))
+}
+
 /// Built-in example of a normal, non-card Markdown research notebook demonstrating
 /// freeform prose, highlight annotations, and DNA sequences with reverse complement displayed below.
 pub fn demo_freeform_markdown() -> String {
@@ -1017,7 +1106,7 @@ ATGAGCACTGAAAGCATGATCCGGGACGTGGAGCTGGCCGAGGAGGCGCTCCCCAAGAAGACAGGGGGGCCCCAGGGCTC
 ## 3. 退火温度与验证备忘
 
 1. 建议梯度 PCR 退火温度：`56 °C / 58 °C / 60 °C`
-2. 在左侧编辑器选中任意文字或序列，可一键 **🖍 加亮批注** 或 **🔁 反向互补 ↓（显示在下方）**。
+2. 在左侧编辑器选中任意文字或序列，可一键 **🖍 加亮批注**、**🔁 反向互补 ↓（显示在下方）** 或 **📁 发送到序列管理**。
 "#
     .to_string()
 }

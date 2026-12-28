@@ -367,3 +367,40 @@ fn parses_sample_freeform_note_example_without_forcing_cards() {
     assert!(!blocks[0].rc_seq.is_empty());
 }
 
+#[test]
+fn freeform_md_extract_selected_dna_for_sequence_manager() {
+    use primerman::model::md_note::{derive_selection_seq_name, extract_selected_dna_for_manager};
+
+    let md = "# 项目记录\n\n## EGFP_Core\n序列：atg agc act gaa agc atg atc c\n\n纯中文注释文本\n";
+    let byte_start = md.find("atg agc").unwrap();
+    let char_start = md[..byte_start].chars().count();
+    let frag = "atg agc act gaa agc atg atc c";
+    let char_end = char_start + frag.chars().count();
+
+    // 1. Without note hint: derives name from nearest Markdown heading
+    let (name, seq, desc) = extract_selected_dna_for_manager(md, char_start, char_end, "")
+        .expect("DNA selection should extract cleanly");
+    assert_eq!(seq, "ATGAGCACTGAAAGCATGATCC");
+    assert_eq!(name, "EGFP_Core_22bp");
+    assert!(desc.contains("L4") && desc.contains("22 bp"));
+
+    // 2. With user note hint: prefers sanitized note hint as sequence name
+    let (named, seq2, desc2) =
+        extract_selected_dna_for_manager(md, char_start, char_end, "TNF Fwd:1")
+            .expect("DNA selection with note hint should succeed");
+    assert_eq!(seq2, "ATGAGCACTGAAAGCATGATCC");
+    assert_eq!(named, "TNF_Fwd_1");
+    assert!(desc2.contains("TNF Fwd:1"));
+
+    // 3. Fallback name when no heading precedes selection
+    let fallback = derive_selection_seq_name("ATGCGTACGT", 0, "", 10);
+    assert_eq!(fallback, "MD_Selection_10bp");
+
+    // 4. Non-DNA prose selection returns None
+    let prose_b = md.find("纯中文注释文本").unwrap();
+    let ps = md[..prose_b].chars().count();
+    let pe = ps + "纯中文注释文本".chars().count();
+    assert!(extract_selected_dna_for_manager(md, ps, pe, "").is_none());
+}
+
+

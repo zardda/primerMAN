@@ -1,7 +1,7 @@
 use crate::ko::config::MarkerInfo;
 use crate::ko::engine::{DesignOutcome, DesignResult, Primer, PRIMER_ORDER};
 use crate::ko::genome::LncInfo;
-use crate::ko::report::{render_text, verdict};
+use crate::ko::report::verdict;
 use crate::ko::schematic::build_outcome_svg;
 use crate::model::primer::PrimerStrand;
 use crate::ui::ko_ui::card_flow::{
@@ -30,7 +30,6 @@ pub struct KoCardState {
     pub lnc_info: Option<LncInfo>,
     pub ignored_tx: Vec<String>,
     pub seqs: Vec<String>,
-    pub text: String,
     pub svg: String,
     pub svg_rgba: Option<(u32, u32, Vec<u8>)>,
     pub texture: Option<TextureHandle>,
@@ -40,7 +39,6 @@ pub struct KoCardState {
 impl KoCardState {
     pub fn from_outcome(o: DesignOutcome) -> Self {
         let svg = build_outcome_svg(&o);
-        let text = render_text(&o);
         match &o {
             DesignOutcome::Failed(f) => {
                 let has_lnc = f
@@ -58,7 +56,6 @@ impl KoCardState {
                     lnc_info: if has_lnc { f.lnc_info.clone() } else { None },
                     ignored_tx: f.ignored_tx.clone(),
                     seqs: Vec::new(),
-                    text,
                     svg,
                     svg_rgba: None,
                     texture: None,
@@ -85,7 +82,6 @@ impl KoCardState {
                     lnc_info: if has_lnc { r.lnc_info.clone() } else { None },
                     ignored_tx: r.ignored_tx.clone(),
                     seqs,
-                    text,
                     svg,
                     svg_rgba: None,
                     texture: None,
@@ -97,7 +93,6 @@ impl KoCardState {
 
     pub fn refresh_from_outcome(&mut self) {
         self.svg = build_outcome_svg(&self.outcome);
-        self.text = render_text(&self.outcome);
         self.svg_rgba = crate::ko::svg_render::render_svg_to_rgba(&self.svg, 2.0).ok();
         self.texture = None;
         if let DesignOutcome::Ok(r) = &self.outcome {
@@ -253,18 +248,6 @@ pub enum KoAction {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KoViewMode {
-    CardFlow,
-    ClassicReport,
-}
-
-impl Default for KoViewMode {
-    fn default() -> Self {
-        Self::CardFlow
-    }
-}
-
 pub struct KoTabState {
     pub gids_input: String,
     pub selected_marker: String,
@@ -273,7 +256,6 @@ pub struct KoTabState {
     pub busy: bool,
     pub cards: Vec<KoCardState>,
     pub active_gene_idx: usize,
-    pub view_mode: KoViewMode,
     pub canvas: CardCanvasState,
     pub lnc_modal: LncModalState,
 }
@@ -288,7 +270,6 @@ impl Default for KoTabState {
             busy: false,
             cards: Vec::new(),
             active_gene_idx: 0,
-            view_mode: KoViewMode::CardFlow,
             canvas: CardCanvasState::default(),
             lnc_modal: LncModalState::default(),
         }
@@ -307,6 +288,8 @@ fn ko_default_layout(canvas: &mut CardCanvasState, key: &str) {
     canvas.positions.insert("6R".to_string(), Pos2::new(294.0, 466.0));
     canvas.positions.insert("7F".to_string(), Pos2::new(574.0, 466.0));
     canvas.positions.insert("8R".to_string(), Pos2::new(854.0, 466.0));
+    canvas.positions.insert("primer_table".to_string(), Pos2::new(14.0, 720.0));
+    canvas.positions.insert("fragment_sizes".to_string(), Pos2::new(674.0, 720.0));
 }
 
 fn slot_role_meta(slot: &str) -> (&'static str, FlowAccent, PrimerStrand, &'static str) {
@@ -375,7 +358,6 @@ impl KoTabState {
         markers: &[MarkerInfo],
         sample_genes: &[String],
         db_primers: &[DbPrimerOption],
-        warn_banner: &str,
         dark: bool,
     ) -> Vec<KoAction> {
         let mut actions = Vec::new();
@@ -564,35 +546,7 @@ impl KoTabState {
             }
         });
 
-        // Warning notice banner
-        if !warn_banner.is_empty() && !self.cards.is_empty() {
-            ui.add_space(8.0);
-            egui::Frame::new()
-                .fill(if dark {
-                    theme::NOTICE_BG_DARK
-                } else {
-                    theme::NOTICE_BG_LIGHT
-                })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if dark {
-                        theme::NOTICE_BORDER_DARK
-                    } else {
-                        theme::NOTICE_BORDER_LIGHT
-                    },
-                ))
-                .corner_radius(CornerRadius::same(9))
-                .inner_margin(Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(warn_banner).size(12.5).color(if dark {
-                        theme::NOTICE_FG_DARK
-                    } else {
-                        theme::NOTICE_FG_LIGHT
-                    }));
-                });
-        }
-
-        // Result selector + view mode switcher
+        // Result selector (unified connected card flow + primer position schematic)
         if !self.cards.is_empty() {
             if self.active_gene_idx >= self.cards.len() {
                 self.active_gene_idx = 0;
@@ -607,43 +561,21 @@ impl KoTabState {
                         self.active_gene_idx = gi;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(
-                        &mut self.view_mode,
-                        KoViewMode::ClassicReport,
-                        "📄 经典报告与模式图",
-                    );
-                    ui.selectable_value(
-                        &mut self.view_mode,
-                        KoViewMode::CardFlow,
-                        "🗂 卡片连线画布",
-                    );
-                });
             });
 
             let gene_idx = self.active_gene_idx;
-            match self.view_mode {
-                KoViewMode::CardFlow => {
-                    let is_ok = matches!(self.cards[gene_idx].outcome, DesignOutcome::Ok(_));
-                    if is_ok {
-                        self.render_card_flow_for_gene(
-                            ctx,
-                            ui,
-                            gene_idx,
-                            db_primers,
-                            dark,
-                            &mut actions,
-                        );
-                    } else {
-                        render_classic_gene_card(ctx, ui, &mut self.cards[gene_idx], dark, &mut actions);
-                    }
-                }
-                KoViewMode::ClassicReport => {
-                    for card in &mut self.cards {
-                        ui.add_space(8.0);
-                        render_classic_gene_card(ctx, ui, card, dark, &mut actions);
-                    }
-                }
+            let is_ok = matches!(self.cards[gene_idx].outcome, DesignOutcome::Ok(_));
+            if is_ok {
+                self.render_card_flow_for_gene(
+                    ctx,
+                    ui,
+                    gene_idx,
+                    db_primers,
+                    dark,
+                    &mut actions,
+                );
+            } else {
+                render_schematic_only_card(ctx, ui, &mut self.cards[gene_idx], dark, &mut actions);
             }
         }
 
@@ -693,7 +625,7 @@ impl KoTabState {
 
         ui.add_space(4.0);
         let canvas_w = ui.available_width().max(640.0);
-        let canvas_h = 700.0_f32;
+        let canvas_h = 990.0_f32;
         let (canvas_rect, bg_resp) =
             ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), Sense::drag());
 
@@ -720,6 +652,14 @@ impl KoTabState {
                 .entry(slot.to_string())
                 .or_insert(Vec2::new(264.0, 224.0));
         }
+        self.canvas
+            .sizes
+            .entry("primer_table".to_string())
+            .or_insert(Vec2::new(640.0, 250.0));
+        self.canvas
+            .sizes
+            .entry("fragment_sizes".to_string())
+            .or_insert(Vec2::new(444.0, 250.0));
 
         // Draw edges beneath cards
         for e in &edges {
@@ -737,7 +677,6 @@ impl KoTabState {
         let has_lnc = card.has_lnc;
         let lnc_info_opt = card.lnc_info.clone();
         let svg_str = card.svg.clone();
-        let text_str = card.text.clone();
         let tex_opt = card.ensure_texture(ctx).cloned();
 
         draw_flow_card(
@@ -821,22 +760,16 @@ impl KoTabState {
                         });
                     }
                     if let Some(tex) = &tex_opt {
-                        if ui.small_button("🔍 模式图").clicked() {
+                        if ui.small_button("🔍 放大位置图").clicked() {
                             actions.push(KoAction::ZoomSvg {
-                                title: format!("{} 位置模式图", r_snap.gene),
+                                title: format!("{} 引物位置图示", r_snap.gene),
                                 texture: tex.clone(),
                             });
                         }
                     }
-                    if ui.small_button("📋 复制报告").clicked() {
-                        actions.push(KoAction::CopyText(
-                            text_str.clone(),
-                            format!("已复制 {} 报告文本", r_snap.gene),
-                        ));
-                    }
                     if !svg_str.is_empty() && ui.small_button("💾 SVG").clicked() {
                         actions.push(KoAction::SaveSvg {
-                            filename: format!("{}_模式图.svg", r_snap.gene),
+                            filename: format!("{}_引物位置图.svg", r_snap.gene),
                             svg: svg_str.clone(),
                         });
                     }
@@ -851,12 +784,13 @@ impl KoTabState {
                 if !r_snap.warnings.is_empty() {
                     ui.label(
                         RichText::new(format!(
-                            "⚠ {} 条提示（详见下方报告）",
+                            "⚠ {} 条设计提示（悬停查看详情）",
                             r_snap.warnings.len()
                         ))
                         .size(10.8)
                         .color(muted),
-                    );
+                    )
+                    .on_hover_text(r_snap.warnings.join("\n"));
                 }
             },
         );
@@ -1043,18 +977,269 @@ impl KoTabState {
             }
         }
 
-        // Collapsible schematic & full text report beneath the connected card canvas
+        // 5. All Primers Table Card (copy-ready for Excel / ordering / Primer-BLAST)
+        draw_flow_card(
+            ui,
+            canvas_rect,
+            &mut self.canvas,
+            "primer_table",
+            "📋 所有引物表格（方便粘贴）",
+            "8 条引物 · 1F–8R",
+            FlowAccent::Blue,
+            640.0,
+            250.0,
+            dark,
+            |ui| {
+                let muted = theme::muted_color(dark);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+                    if ui.small_button("📋 复制完整表格 (TSV 粘Excel)").clicked() {
+                        let mut lines = vec![
+                            "引物名称\t槽位\t完整序列(5'->3')\t长度(nt)\tTm(°C)\tGC(%)\t特异序列(无接头)".to_string(),
+                        ];
+                        for &slot in &PRIMER_ORDER {
+                            if let Some(p) = r_snap.primers.get(slot) {
+                                lines.push(format!(
+                                    "{}_{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{}",
+                                    r_snap.gene,
+                                    slot,
+                                    slot,
+                                    p.full_seq(),
+                                    p.full_seq().len(),
+                                    p.tm,
+                                    p.gc,
+                                    p.seq
+                                ));
+                            }
+                        }
+                        actions.push(KoAction::CopyText(
+                            lines.join("\n"),
+                            format!("已复制 {} 全部 8 条引物表格（可直接粘贴到 Excel）", r_snap.gene),
+                        ));
+                    }
+                    if ui.small_button("📋 复制全长序列(含接头)").clicked() {
+                        let seqs: Vec<String> = PRIMER_ORDER
+                            .iter()
+                            .filter_map(|k| r_snap.primers.get(*k).map(|p| p.full_seq().to_string()))
+                            .collect();
+                        actions.push(KoAction::CopyText(
+                            seqs.join("\n"),
+                            format!("已复制 {} 8 条全长引物序列（含 2R/3F 融合接头）", r_snap.gene),
+                        ));
+                    }
+                    if ui.small_button("📋 复制特异序列(无接头)").clicked() {
+                        let seqs: Vec<String> = PRIMER_ORDER
+                            .iter()
+                            .filter_map(|k| r_snap.primers.get(*k).map(|p| p.seq.clone()))
+                            .collect();
+                        actions.push(KoAction::CopyText(
+                            seqs.join("\n"),
+                            format!("已复制 {} 8 条特异引物序列（可直接粘进 Primer-BLAST）", r_snap.gene),
+                        ));
+                    }
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::both()
+                    .id_salt(("ko_primer_table_scroll", &r_snap.gene))
+                    .max_height(185.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new(("ko_primer_table_grid", &r_snap.gene))
+                            .striped(true)
+                            .spacing(Vec2::new(8.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("引物").size(10.8).strong().color(muted));
+                                ui.label(RichText::new("完整序列 (5'→3')").size(10.8).strong().color(muted));
+                                ui.label(RichText::new("长度").size(10.8).strong().color(muted));
+                                ui.label(RichText::new("Tm").size(10.8).strong().color(muted));
+                                ui.label(RichText::new("GC%").size(10.8).strong().color(muted));
+                                ui.end_row();
+
+                                for &slot in &PRIMER_ORDER {
+                                    if let Some(p) = r_snap.primers.get(slot) {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{}_{}", r_snap.gene, slot))
+                                                    .monospace()
+                                                    .size(10.8)
+                                                    .strong(),
+                                            )
+                                            .selectable(true),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(format_primer_seq_job(p, dark))
+                                                .selectable(true)
+                                                .wrap_mode(egui::TextWrapMode::Extend),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{} nt", p.full_seq().len()))
+                                                .monospace()
+                                                .size(10.6),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{:.1}°C", p.tm))
+                                                .monospace()
+                                                .size(10.6),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{:.1}%", p.gc))
+                                                .monospace()
+                                                .size(10.6),
+                                        );
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
+            },
+        );
+
+        // 6. Fragment Sizes Card (live amplicon & WT vs KO verification band sizes)
+        draw_flow_card(
+            ui,
+            canvas_rect,
+            &mut self.canvas,
+            "fragment_sizes",
+            "📏 预期片段大小",
+            &format!("Δ {:+} bp", r_snap.delta_len),
+            FlowAccent::Teal,
+            444.0,
+            250.0,
+            dark,
+            |ui| {
+                let muted = theme::muted_color(dark);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("📋 复制片段大小表 (TSV)").clicked() {
+                        let tsv = format!(
+                            "片段\t引物对\t预期长度(bp)\t说明\n\
+                             上游同源臂 P1\t1F-2R\t{}\t二聚体 ΔG {:.2} kcal/mol\n\
+                             下游同源臂 P2\t3F-4R\t{}\t二聚体 ΔG {:.2} kcal/mol\n\
+                             基因内部验证\t5F-6R\t{}\t二聚体 ΔG {:.2} kcal/mol\n\
+                             外侧验证 WT\t7F-8R\t{}\t野生型对照\n\
+                             外侧验证 KO\t7F-8R\t{}\tWT/KO 差值 {:+} bp\n\
+                             筛选标记盒 ({})\t插入片段\t{}\t替换原基因 {} bp",
+                            r_snap.p1_len,
+                            r_snap.het12,
+                            r_snap.p2_len,
+                            r_snap.het34,
+                            r_snap.p56_len,
+                            r_snap.het56,
+                            r_snap.wt_len,
+                            r_snap.ko_len,
+                            r_snap.delta_len,
+                            r_snap.marker,
+                            r_snap.insert_len,
+                            r_snap.gene_len
+                        );
+                        actions.push(KoAction::CopyText(
+                            tsv,
+                            format!("已复制 {} 预期片段大小表 (TSV)", r_snap.gene),
+                        ));
+                    }
+                });
+                ui.add_space(4.0);
+                egui::Grid::new(("ko_frag_sizes_grid", &r_snap.gene))
+                    .striped(true)
+                    .spacing(Vec2::new(10.0, 4.0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("PCR 片段 / 区间").size(10.8).strong().color(muted));
+                        ui.label(RichText::new("预期大小").size(10.8).strong().color(muted));
+                        ui.label(RichText::new("备注").size(10.8).strong().color(muted));
+                        ui.end_row();
+
+                        let rows: [(&str, String, String, Color32); 6] = [
+                            (
+                                "上游臂 P1 (1F–2R)",
+                                format!("{} bp", r_snap.p1_len),
+                                format!("异二聚体 {:.1}", r_snap.het12),
+                                if dark { Color32::from_rgb(112, 224, 156) } else { OK_FG },
+                            ),
+                            (
+                                "下游臂 P2 (3F–4R)",
+                                format!("{} bp", r_snap.p2_len),
+                                format!("异二聚体 {:.1}", r_snap.het34),
+                                if dark { Color32::from_rgb(122, 186, 250) } else { NAVY },
+                            ),
+                            (
+                                "基因内检 (5F–6R)",
+                                format!("{} bp", r_snap.p56_len),
+                                format!("异二聚体 {:.1}", r_snap.het56),
+                                if dark { Color32::from_rgb(248, 200, 112) } else { WARN_FG },
+                            ),
+                            (
+                                "外检 WT (7F–8R)",
+                                format!("{} bp", r_snap.wt_len),
+                                "野生型条带".to_string(),
+                                if dark { Color32::from_rgb(188, 210, 232) } else { Color32::from_rgb(44, 62, 82) },
+                            ),
+                            (
+                                "外检 KO (7F–8R)",
+                                format!("{} bp", r_snap.ko_len),
+                                format!("差值 Δ {:+} bp", r_snap.delta_len),
+                                if r_snap.delta_len.abs() >= 300 {
+                                    if dark { Color32::from_rgb(112, 224, 156) } else { OK_FG }
+                                } else {
+                                    if dark { Color32::from_rgb(248, 178, 92) } else { WARN_FG }
+                                },
+                            ),
+                            (
+                                "标记盒替换区间",
+                                format!("{} bp", r_snap.insert_len),
+                                format!("{} · 原基因 {} bp", r_snap.marker, r_snap.gene_len),
+                                muted,
+                            ),
+                        ];
+
+                        for (label, size_s, note_s, col) in rows {
+                            ui.label(RichText::new(label).size(11.0).strong());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(size_s).monospace().size(11.2).strong().color(col),
+                                )
+                                .selectable(true),
+                            );
+                            ui.label(RichText::new(note_s).size(10.6).color(muted));
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(5.0);
+                // Compact visual bar comparing WT vs KO gel band separation
+                let max_bp = r_snap.wt_len.max(r_snap.ko_len).max(1) as f32;
+                let bar_w = 240.0_f32;
+                let wt_w = (r_snap.wt_len as f32 / max_bp * bar_w).max(8.0);
+                let ko_w = (r_snap.ko_len as f32 / max_bp * bar_w).max(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("WT").size(10.2).monospace().color(muted));
+                    let (r1, _) = ui.allocate_exact_size(Vec2::new(wt_w, 8.0), Sense::hover());
+                    ui.painter().rect_filled(r1, CornerRadius::same(3), Color32::from_rgb(76, 138, 214));
+                    ui.label(RichText::new(format!("{} bp", r_snap.wt_len)).size(10.2).monospace().color(muted));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("KO").size(10.2).monospace().color(muted));
+                    let (r2, _) = ui.allocate_exact_size(Vec2::new(ko_w, 8.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        r2,
+                        CornerRadius::same(3),
+                        if r_snap.delta_len.abs() >= 300 {
+                            Color32::from_rgb(42, 168, 108)
+                        } else {
+                            Color32::from_rgb(225, 146, 42)
+                        },
+                    );
+                    ui.label(
+                        RichText::new(format!("{} bp (Δ {:+} bp)", r_snap.ko_len, r_snap.delta_len))
+                            .size(10.2)
+                            .monospace()
+                            .color(muted),
+                    );
+                });
+            },
+        );
+
+        // Show ONLY the Primer Position Schematic Diagram beneath the canvas (no 5-section text report)
         ui.add_space(8.0);
-        egui::CollapsingHeader::new(
-            RichText::new(format!("📊 展开 {} 位置模式图与 5 段式详细报告", r_snap.gene))
-                .size(12.5)
-                .strong(),
-        )
-        .id_salt(("ko_detail_collapse", &r_snap.gene))
-        .default_open(false)
-        .show(ui, |ui| {
-            render_classic_gene_card(ctx, ui, &mut self.cards[gene_idx], dark, actions);
-        });
+        render_schematic_only_card(ctx, ui, &mut self.cards[gene_idx], dark, actions);
     }
 
     fn render_lnc_modal(&mut self, ctx: &egui::Context, dark: bool, actions: &mut Vec<KoAction>) {
@@ -1252,7 +1437,7 @@ fn build_ko_flow_edges(r: &DesignResult) -> Vec<FlowEdge> {
     ]
 }
 
-fn render_classic_gene_card(
+fn render_schematic_only_card(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     card: &mut KoCardState,
@@ -1262,8 +1447,8 @@ fn render_classic_gene_card(
     theme::card_frame(dark).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(&card.gene)
-                    .size(16.0)
+                RichText::new(format!("📊 {} 引物位置图示", card.gene))
+                    .size(15.0)
                     .strong()
                     .color(if dark { Color32::WHITE } else { NAVY }),
             );
@@ -1304,9 +1489,9 @@ fn render_classic_gene_card(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let suffix = if card.failed {
-                    "_失败原因模式图"
+                    "_失败原因位置图"
                 } else {
-                    "_模式图"
+                    "_引物位置图"
                 };
                 if !card.svg.is_empty() {
                     if theme::mini_btn(ui, "存 PNG", dark).clicked() {
@@ -1321,12 +1506,6 @@ fn render_classic_gene_card(
                             svg: card.svg.clone(),
                         });
                     }
-                }
-                if theme::mini_btn(ui, "复制报告", dark).clicked() {
-                    actions.push(KoAction::CopyText(
-                        card.text.clone(),
-                        format!("已复制 {} 报告文本", card.gene),
-                    ));
                 }
                 if !card.failed {
                     if let DesignOutcome::Ok(r) = &card.outcome {
@@ -1405,43 +1584,32 @@ fn render_classic_gene_card(
                         .corner_radius(CornerRadius::same(6))
                         .sense(egui::Sense::click()),
                 )
-                .on_hover_text("点击放大查看模式图");
+                .on_hover_text("点击放大查看引物位置图示");
             if img_resp.clicked() {
                 actions.push(KoAction::ZoomSvg {
-                    title: format!("{} 位置模式图", gene_name),
+                    title: format!("{} 引物位置图示", gene_name),
                     texture: tex.clone(),
                 });
             }
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         }
 
-        theme::code_frame(dark, card.failed).show(ui, |ui| {
-            let text_color = if card.failed {
-                if dark {
-                    CODE_ERR_TEXT_DARK
-                } else {
-                    CODE_ERR_TEXT_LIGHT
-                }
-            } else if dark {
-                theme::TEXT_DARK
-            } else {
-                Color32::from_rgb(0x26, 0x33, 0x3F)
-            };
-            egui::ScrollArea::horizontal()
-                .id_salt(format!("ko_txt_{}", card.gene))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&card.text)
-                                .monospace()
-                                .size(12.2)
-                                .color(text_color),
-                        )
-                        .selectable(true)
-                        .wrap_mode(egui::TextWrapMode::Extend),
+        // Only show a compact failure reason if automatic design failed or gene was not found
+        if card.failed || card.miss {
+            if let DesignOutcome::Failed(f) = &card.outcome {
+                theme::code_frame(dark, true).show(ui, |ui| {
+                    let err_color = if dark {
+                        CODE_ERR_TEXT_DARK
+                    } else {
+                        CODE_ERR_TEXT_LIGHT
+                    };
+                    ui.label(
+                        RichText::new(format!("失败原因：{}", f.error))
+                            .size(12.2)
+                            .color(err_color),
                     );
                 });
-        });
+            }
+        }
     });
 }

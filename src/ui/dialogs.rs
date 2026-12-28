@@ -451,7 +451,7 @@ fn draw_about(app: &mut PrimerManApp, ctx: &egui::Context) {
                 .id_salt("about_primerman_scroll")
                 .max_height(520.0)
                 .show(ui, |ui| {
-                    ui.heading("primerMAN v0.4.0");
+                    ui.heading(concat!("primerMAN v", env!("CARGO_PKG_VERSION")));
                     ui.label(tr(
                         zh,
                         "Open-source pure-Rust + egui/eframe molecular biology workbench (MIT License; see exclusions below).",

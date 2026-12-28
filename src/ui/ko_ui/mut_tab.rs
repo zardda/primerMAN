@@ -1,11 +1,17 @@
-use crate::ko::mut_primer::{MutItem, MutResult, TxSummary};
+use crate::bio::oligo_tools::calc_oligo_tm;
+use crate::ko::mut_primer::{
+    aa_property_zh, codon_aa1, codon_aa3, sanitize_cds_input, translate_cds_1letter, MutItem,
+    MutResult, TranscriptCdsPreview, TxSummary,
+};
+use crate::model::iupac::{gc_percent, reverse_complement};
+use crate::model::oligo::OligoTmParams;
 use crate::model::primer::PrimerStrand;
 use crate::ui::ko_ui::card_flow::{
     draw_canvas_toolbar, draw_dna_protein_comparison_panel, draw_dot_grid, draw_flow_card,
     draw_flow_edge, draw_primer_card_menu, CardCanvasState, DbPrimerOption, FlowAccent, FlowEdge,
     PrimerMenuAction,
 };
-use crate::ui::ko_ui::theme::{self, BAD_FG, IGN_BG, IGN_FG, MK_BG, MK_FG, NAVY, OK_BG, OK_FG};
+use crate::ui::ko_ui::theme::{self, BAD_BG, BAD_FG, IGN_BG, IGN_FG, MK_BG, MK_FG, NAVY, OK_BG, OK_FG, WARN_BG, WARN_FG};
 use egui::{
     text::{LayoutJob, TextFormat},
     Color32, CornerRadius, FontId, Margin, Pos2, RichText, Sense, Stroke, TextureHandle,
@@ -41,10 +47,21 @@ impl MutCardState {
 
 pub enum MutAction {
     LoadTx(String),
+    LoadTranscriptPreview {
+        id: String,
+        tx: String,
+    },
+    LoadActiveSeqAsTranscript,
     RunMutate {
         gid: String,
         muts: String,
         tx: String,
+    },
+    RunMutateCustomCds {
+        name: String,
+        tx: String,
+        cds: String,
+        muts: String,
     },
     ExportXlsx,
     ExportCsv,
@@ -115,6 +132,32 @@ impl Default for MutViewMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxClickMode {
+    PullPrimer,
+    PickMutSite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualPullDirection {
+    Forward,
+    RevComp,
+    OverlapPair,
+}
+
+#[derive(Debug, Clone)]
+pub struct ManualPulledPrimer {
+    pub name: String,
+    pub direction: String,
+    pub strand: PrimerStrand,
+    pub start_1based: usize,
+    pub end_1based: usize,
+    pub seq: String,
+    pub mut_note: String,
+    pub tm_thermo: f64,
+    pub gc: f64,
+}
+
 pub struct MutTabState {
     pub gene_input: String,
     pub last_loaded_gene: String,
@@ -128,6 +171,23 @@ pub struct MutTabState {
     pub view_mode: MutViewMode,
     pub show_full_seq_diff: bool,
     pub canvas: CardCanvasState,
+
+    // Direct Transcript DNA/Protein Viewer & Manual Primer Pulling state
+    pub transcript_preview: Option<TranscriptCdsPreview>,
+    pub show_custom_cds_box: bool,
+    pub custom_cds_name: String,
+    pub custom_cds_input: String,
+    pub tx_page_codon: usize,
+    pub tx_jump_buf: String,
+    pub tx_show_comp: bool,
+    pub tx_click_mode: TxClickMode,
+    pub pull_start_1based: usize,
+    pub pull_end_1based: usize,
+    pub pull_anchor_waiting_end: bool,
+    pub pull_dir: ManualPullDirection,
+    pub selected_mut_pos: Option<usize>,
+    pub selected_mut_base: char,
+    pub manual_primers: Vec<ManualPulledPrimer>,
 }
 
 impl Default for MutTabState {
@@ -145,6 +205,21 @@ impl Default for MutTabState {
             view_mode: MutViewMode::CardFlow,
             show_full_seq_diff: false,
             canvas: CardCanvasState::default(),
+            transcript_preview: None,
+            show_custom_cds_box: false,
+            custom_cds_name: "Custom_Transcript".to_string(),
+            custom_cds_input: String::new(),
+            tx_page_codon: 0,
+            tx_jump_buf: String::new(),
+            tx_show_comp: true,
+            tx_click_mode: TxClickMode::PullPrimer,
+            pull_start_1based: 1,
+            pull_end_1based: 24,
+            pull_anchor_waiting_end: false,
+            pull_dir: ManualPullDirection::Forward,
+            selected_mut_pos: None,
+            selected_mut_base: 'G',
+            manual_primers: Vec::new(),
         }
     }
 }
@@ -165,6 +240,16 @@ fn mut_default_layout(canvas: &mut CardCanvasState, key: &str) {
     canvas.positions.insert("8R".to_string(), Pos2::new(894.0, 18.0));
     canvas.positions.insert("site".to_string(), Pos2::new(64.0, 294.0));
     canvas.positions.insert("oepcr".to_string(), Pos2::new(554.0, 294.0));
+}
+
+fn comp_dna_char(b: u8) -> char {
+    match b.to_ascii_uppercase() {
+        b'A' => 'T',
+        b'T' | b'U' => 'A',
+        b'C' => 'G',
+        b'G' => 'C',
+        _ => 'N',
+    }
 }
 
 fn marked_seq_job(seq: &str, idx1: usize, dark: bool) -> LayoutJob {
@@ -222,6 +307,10 @@ impl MutTabState {
         self.last_loaded_gene.clear();
         self.active_site_idx = 0;
         self.canvas.layout_key.clear();
+        self.transcript_preview = None;
+        self.manual_primers.clear();
+        self.selected_mut_pos = None;
+        self.tx_page_codon = 0;
     }
 
     pub fn set_tx_list(&mut self, list: Vec<TxSummary>, selected: &str) {
@@ -233,6 +322,60 @@ impl MutTabState {
         } else {
             self.selected_tx.clear();
         }
+    }
+
+    pub fn set_transcript_preview(&mut self, preview: TranscriptCdsPreview) {
+        let len = preview.cds_seq.len();
+        self.tx_page_codon = 0;
+        self.pull_start_1based = 1;
+        self.pull_end_1based = 24.min(len.max(1));
+        self.pull_anchor_waiting_end = false;
+        if let Some(mp) = self.selected_mut_pos {
+            if mp == 0 || mp > len {
+                self.selected_mut_pos = None;
+            }
+        }
+        self.transcript_preview = Some(preview);
+    }
+
+    pub fn load_custom_cds_preview(&mut self, name: String, raw_seq: &str) -> Result<String, String> {
+        let clean = sanitize_cds_input(raw_seq);
+        if clean.len() < 9 {
+            return Err(format!(
+                "序列过短（仅 {} bp 有效碱基），请粘贴至少 9 bp 的转录本 CDS 序列",
+                clean.len()
+            ));
+        }
+        let gname = if name.trim().is_empty() {
+            "Custom_Transcript".to_string()
+        } else {
+            name.trim().to_string()
+        };
+        let tx_name = format!("{}_CDS", gname);
+        let bytes = clean.as_bytes();
+        let prot = translate_cds_1letter(bytes);
+        let preview = TranscriptCdsPreview {
+            gene: gname.clone(),
+            tx: tx_name.clone(),
+            chrom: "CustomCDS".to_string(),
+            strand: "+".to_string(),
+            start: 1,
+            end: clean.len() as i64,
+            cds_seq: clean.clone(),
+            protein_1letter: prot.clone(),
+            is_atg: bytes.starts_with(b"ATG"),
+            mod3_ok: bytes.len() % 3 == 0,
+            from_custom_cds: true,
+        };
+        self.set_transcript_preview(preview);
+        self.custom_cds_name = gname.clone();
+        self.custom_cds_input = clean.clone();
+        Ok(format!(
+            "已加载转录本 {}（{} bp · {} aa），可在下方对照页面直接点击碱基手动拉引物或自动生成点突变引物",
+            tx_name,
+            clean.len(),
+            prot.len()
+        ))
     }
 
     pub fn render(
@@ -251,37 +394,45 @@ impl MutTabState {
             let wide = avail >= 680.0;
 
             let render_gene_col = |state: &mut MutTabState, ui: &mut egui::Ui, actions: &mut Vec<MutAction>| {
-                ui.label(RichText::new("基因号").size(13.5).strong());
+                ui.label(RichText::new("基因号 / 转录本 ID（输入后直接加载 DNA 与蛋白对照）").size(13.2).strong());
                 ui.horizontal(|ui| {
                     let hint = sample_gene
-                        .map(|s| format!("例如：{}", s))
-                        .unwrap_or_else(|| "例如：FG2G33560".to_string());
+                        .map(|s| format!("例如：{} 或 {}T1", s, s))
+                        .unwrap_or_else(|| "例如：FG2G33560 或 FG2G33560T1".to_string());
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut state.gene_input)
                             .hint_text(hint)
-                            .desired_width((ui.available_width() - 88.0).max(120.0))
+                            .desired_width((ui.available_width() - 122.0).max(120.0))
                             .font(egui::FontId::monospace(14.0))
                             .margin(Margin::symmetric(10, 7)),
                     );
-                    if resp.lost_focus() {
+                    let enter_pressed =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if resp.lost_focus() || enter_pressed {
                         let g = state.gene_input.trim().to_string();
-                        if !g.is_empty() && g != state.last_loaded_gene {
+                        if !g.is_empty() && (g != state.last_loaded_gene || enter_pressed) {
                             state.last_loaded_gene = g.clone();
-                            actions.push(MutAction::LoadTx(g));
+                            actions.push(MutAction::LoadTranscriptPreview {
+                                id: g,
+                                tx: String::new(),
+                            });
                         }
                     }
-                    if theme::mini_btn(ui, "刷新转录本", dark).clicked() {
+                    if theme::mini_btn(ui, "🧬 加载转录本对照", dark).clicked() {
                         let g = state.gene_input.trim().to_string();
                         if !g.is_empty() {
                             state.last_loaded_gene = g.clone();
-                            actions.push(MutAction::LoadTx(g));
+                            actions.push(MutAction::LoadTranscriptPreview {
+                                id: g,
+                                tx: state.selected_tx.clone(),
+                            });
                         }
                     }
                 });
             };
 
-            let render_tx_col = |state: &mut MutTabState, ui: &mut egui::Ui| {
-                ui.label(RichText::new("转录本（默认自动选最长 CDS）").size(13.5).strong());
+            let render_tx_col = |state: &mut MutTabState, ui: &mut egui::Ui, actions: &mut Vec<MutAction>| {
+                ui.label(RichText::new("转录本（默认自动选最长 CDS，切换即时刷新对照）").size(13.2).strong());
                 let cur_label = if state.tx_list.is_empty() {
                     "自动选择最长 CDS 转录本".to_string()
                 } else {
@@ -301,6 +452,7 @@ impl MutTabState {
                         })
                         .unwrap_or_else(|| "自动选择最长 CDS 转录本".to_string())
                 };
+                let prev_tx = state.selected_tx.clone();
                 egui::ComboBox::from_id_salt("mut_tx_combo")
                     .selected_text(cur_label)
                     .width(ui.available_width().max(160.0))
@@ -324,22 +476,101 @@ impl MutTabState {
                             }
                         }
                     });
+                if state.selected_tx != prev_tx && !state.selected_tx.is_empty() {
+                    let g = if !state.gene_input.trim().is_empty() {
+                        state.gene_input.trim().to_string()
+                    } else {
+                        state.last_loaded_gene.clone()
+                    };
+                    if !g.is_empty() {
+                        actions.push(MutAction::LoadTranscriptPreview {
+                            id: g,
+                            tx: state.selected_tx.clone(),
+                        });
+                    }
+                }
             };
 
             if wide {
                 ui.columns(2, |cols| {
                     render_gene_col(self, &mut cols[0], &mut actions);
-                    render_tx_col(self, &mut cols[1]);
+                    render_tx_col(self, &mut cols[1], &mut actions);
                 });
             } else {
                 render_gene_col(self, ui, &mut actions);
                 ui.add_space(6.0);
-                render_tx_col(self, ui);
+                render_tx_col(self, ui, &mut actions);
+            }
+
+            // Custom Transcript CDS direct paste / import bar
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let arrow = if self.show_custom_cds_box { "▾" } else { "▸" };
+                if ui
+                    .selectable_label(
+                        self.show_custom_cds_box,
+                        RichText::new(format!("{} 📝 直接粘贴转录本 CDS 序列（无需基因组）", arrow))
+                            .size(12.2)
+                            .strong(),
+                    )
+                    .clicked()
+                {
+                    self.show_custom_cds_box = !self.show_custom_cds_box;
+                }
+                if theme::mini_btn(ui, "📥 从序列管理导入当前序列", dark).clicked() {
+                    actions.push(MutAction::LoadActiveSeqAsTranscript);
+                }
+            });
+
+            if self.show_custom_cds_box {
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(if dark {
+                        Color32::from_rgb(24, 30, 40)
+                    } else {
+                        Color32::from_rgb(246, 249, 253)
+                    })
+                    .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("转录本名称:").size(12.0).strong());
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.custom_cds_name)
+                                    .desired_width(190.0)
+                                    .font(FontId::monospace(12.5)),
+                            );
+                            if theme::mini_btn(ui, "🧬 解析并显示 DNA/蛋白对照", dark).clicked() {
+                                let name = self.custom_cds_name.clone();
+                                let raw = self.custom_cds_input.clone();
+                                match self.load_custom_cds_preview(name, &raw) {
+                                    Ok(msg) => self.status = msg,
+                                    Err(err) => self.status = err,
+                                }
+                            }
+                            if theme::mini_btn(ui, "载入示例 CDS", dark).clicked() {
+                                let demo = "ATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGACGGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAGGGCGAGGGCGATGCCACCTACGGCAAGCTGACCCTGAAGTTCATCTGCACCACCGGCAAGCTGCCCGTGCCCTGGCCCACCCTCGTGACCACCCTGACCTACGGCGTGCAGTGCTTCAGCCGCTACCCCGACCACATGAAGCAGCACGACTTCTTCAAGTCCGCCATGCCCGAAGGCTACGTCCAGGAGCGCACCATCTTCTTCAAGGACGACGGCAACTACAAGACCCGCGCCGAGGTGAAGTTCGAGGGCGACACCCTGGTGAACCGCATCGAGCTGAAGGGCATCGACTTCAAGGAGGACGGCAACATCCTGGGGCACAAGCTGGAGTACAACTACAACAGCCACAACGTCTATATCATGGCCGACAAGCAGAAGAACGGCATCAAGGTGAACTTCAAGATCCGCCACAACATCGAGGACGGCAGCGTGCAGCTCGCCGACCACTACCAGCAGAACACCCCCATCGGCGACGGCCCCGTGCTGCTGCCCGACAACCACTACCTGAGCACCCAGTCCGCCCTGAGCAAAGACCCCAACGAGAAGCGCGATCACATGGTCCTGCTGGAGTTCGTGACCGCCGCCGGGATCACTCTCGGCATGGACGAGCTGTACAAGTAA";
+                                self.custom_cds_name = "EGFP_CDS".to_string();
+                                self.custom_cds_input = demo.to_string();
+                                if let Ok(msg) = self.load_custom_cds_preview("EGFP_CDS".to_string(), demo) {
+                                    self.status = msg;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.add_sized(
+                            [ui.available_width(), 68.0],
+                            egui::TextEdit::multiline(&mut self.custom_cds_input)
+                                .hint_text("在此粘贴转录本 CDS 序列（支持纯 DNA/RNA 或 FASTA 格式，如 >MyGene\\nATGGTG...）")
+                                .font(FontId::monospace(12.0)),
+                        );
+                    });
             }
 
             ui.add_space(10.0);
             ui.label(
-                RichText::new("CDS 点突变位点（第几位碱基，单点突变；多个用逗号/空格分隔，各自独立出一对 Mut-F / Mut-R）")
+                RichText::new("CDS 点突变位点（第几位碱基，单点突变；也可在下方转录本对照图上直接点击选点）")
                     .size(13.0)
                     .strong(),
             );
@@ -350,17 +581,36 @@ impl MutTabState {
                     .font(egui::FontId::monospace(14.0))
                     .margin(Margin::symmetric(10, 8)),
             );
-            if m_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.busy {
+
+            let trigger_auto_mutate = |state: &MutTabState, actions: &mut Vec<MutAction>| {
+                if let Some(prev) = &state.transcript_preview {
+                    if prev.from_custom_cds
+                        && (state.gene_input.trim().is_empty()
+                            || state.gene_input.trim().eq_ignore_ascii_case(&prev.gene))
+                    {
+                        actions.push(MutAction::RunMutateCustomCds {
+                            name: prev.gene.clone(),
+                            tx: prev.tx.clone(),
+                            cds: prev.cds_seq.clone(),
+                            muts: state.muts_input.clone(),
+                        });
+                        return;
+                    }
+                }
                 actions.push(MutAction::RunMutate {
-                    gid: self.gene_input.clone(),
-                    muts: self.muts_input.clone(),
-                    tx: self.selected_tx.clone(),
+                    gid: state.gene_input.clone(),
+                    muts: state.muts_input.clone(),
+                    tx: state.selected_tx.clone(),
                 });
+            };
+
+            if m_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.busy {
+                trigger_auto_mutate(self, &mut actions);
             }
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("输入例子（点击填入）：").size(12.0).color(muted).strong());
+                ui.label(RichText::new("输入例子（点击填入并预览转录本）：").size(12.0).color(muted).strong());
                 for (label, g, m) in MUT_EXAMPLES {
                     let pill = egui::Button::new(
                         RichText::new(label)
@@ -392,8 +642,11 @@ impl MutTabState {
                         self.last_loaded_gene = g.to_string();
                         self.tx_list.clear();
                         self.selected_tx.clear();
-                        self.status = format!("已填入例子：{} · {}（点击「生成点突变引物」）", g, m);
-                        actions.push(MutAction::LoadTx(g.to_string()));
+                        self.status = format!("已填入例子：{} · {}，正在加载转录本 DNA/蛋白对照…", g, m);
+                        actions.push(MutAction::LoadTranscriptPreview {
+                            id: g.to_string(),
+                            tx: String::new(),
+                        });
                     }
                 }
             });
@@ -401,7 +654,7 @@ impl MutTabState {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "采用等长重叠（完全反向互补）方案，构建突变片段时扩增 7F–Mut-R 与 Mut-F–8R；支持卡片连线排版、候选引物下拉切换与 DNA/蛋白实时对照。",
+                    "输入基因/转录本号或粘贴 CDS 后即刻展示 DNA 与蛋白逐密码子对照：可直接点击序列手动拉引物，或点击「自动生成点突变引物」输出等长重叠引物卡片连线图。",
                 )
                 .size(12.0)
                 .color(muted),
@@ -410,12 +663,8 @@ impl MutTabState {
             ui.add_space(10.0);
             let has_res = self.card.is_some();
             ui.horizontal_wrapped(|ui| {
-                if theme::primary_btn(ui, "生成点突变引物", !self.busy).clicked() {
-                    actions.push(MutAction::RunMutate {
-                        gid: self.gene_input.clone(),
-                        muts: self.muts_input.clone(),
-                        tx: self.selected_tx.clone(),
-                    });
+                if theme::primary_btn(ui, "⚡ 自动生成点突变引物", !self.busy).clicked() {
+                    trigger_auto_mutate(self, &mut actions);
                 }
                 if theme::ghost_btn(ui, "导出 Excel", has_res && !self.busy, dark).clicked() {
                     actions.push(MutAction::ExportXlsx);
@@ -445,6 +694,12 @@ impl MutTabState {
                 });
             }
         });
+
+        // Interactive Transcript DNA & Protein Alignment Viewer (Manual Primer Pulling + Auto Design)
+        if self.transcript_preview.is_some() {
+            ui.add_space(10.0);
+            self.render_transcript_viewer(ui, dark, &mut actions);
+        }
 
         // Results area
         if self.card.is_some() {
@@ -1259,6 +1514,965 @@ impl MutTabState {
         .show(ui, |ui| {
             if let Some(card) = &mut self.card {
                 render_classic_mut_card(ctx, ui, card, dark, actions);
+            }
+        });
+    }
+
+    fn render_transcript_viewer(
+        &mut self,
+        ui: &mut egui::Ui,
+        dark: bool,
+        actions: &mut Vec<MutAction>,
+    ) {
+        let Some(prev) = self.transcript_preview.clone() else {
+            return;
+        };
+        let cds_bytes = prev.cds_seq.as_bytes();
+        let cds_len = cds_bytes.len();
+        if cds_len == 0 {
+            return;
+        }
+        let total_codons = (cds_len + 2) / 3;
+        let aa_len = prev.protein_1letter.chars().count();
+        let muted = theme::muted_color(dark);
+
+        // Clamp manual pull range to CDS bounds
+        self.pull_start_1based = self.pull_start_1based.clamp(1, cds_len);
+        self.pull_end_1based = self.pull_end_1based.clamp(self.pull_start_1based, cds_len);
+
+        let codons_per_page: usize = 60; // 180 bp per page (3 rows × 20 codons)
+        let max_page_codon = total_codons.saturating_sub(1) / codons_per_page * codons_per_page;
+        if self.tx_page_codon > max_page_codon {
+            self.tx_page_codon = max_page_codon;
+        }
+        let page_codon_start = self.tx_page_codon;
+        let page_codon_end = (page_codon_start + codons_per_page).min(total_codons);
+        let page_bp_start = page_codon_start * 3 + 1;
+        let page_bp_end = (page_codon_end * 3).min(cds_len);
+
+        theme::card_frame(dark).show(ui, |ui| {
+            // 1. Header bar: Transcript summary + click mode + display toggles
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("🧬 转录本 DNA & 蛋白逐密码子对照视图")
+                        .size(14.5)
+                        .strong()
+                        .color(if dark { Color32::WHITE } else { NAVY }),
+                );
+                theme::chip(
+                    ui,
+                    &format!("{} · {}", prev.gene, prev.tx),
+                    MK_BG,
+                    MK_FG,
+                );
+                theme::chip(
+                    ui,
+                    &format!("CDS {} bp · 蛋白 {} aa", cds_len, aa_len),
+                    OK_BG,
+                    OK_FG,
+                );
+                if prev.from_custom_cds {
+                    theme::chip(ui, "直接输入 CDS", IGN_BG, IGN_FG);
+                } else {
+                    theme::chip(
+                        ui,
+                        &format!("{}:{}-{} ({})", prev.chrom, prev.start, prev.end, prev.strand),
+                        IGN_BG,
+                        IGN_FG,
+                    );
+                }
+                if !prev.is_atg {
+                    theme::chip(ui, "非 ATG 起始", WARN_BG, WARN_FG);
+                }
+                if !prev.mod3_ok {
+                    theme::chip(ui, "长度非 3 倍数", WARN_BG, WARN_FG);
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::mini_btn(ui, "🧬 WT CDS→序列管理", dark).clicked() {
+                        actions.push(MutAction::SendMutCdsToManager {
+                            name: format!("{}_{}_WT_CDS", prev.gene, prev.tx),
+                            seq: prev.cds_seq.clone(),
+                            desc: format!("{} ({}) WT CDS ({} bp)", prev.gene, prev.tx, cds_len),
+                        });
+                    }
+                    ui.checkbox(&mut self.tx_show_comp, "互补链 3'←5'");
+                });
+            });
+
+            ui.add_space(6.0);
+
+            // 2. Click mode & pagination controls
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("点击序列行为：").size(12.0).color(muted).strong());
+                ui.selectable_value(
+                    &mut self.tx_click_mode,
+                    TxClickMode::PullPrimer,
+                    "✋ 手动拉引物（两次点击设起止）",
+                );
+                ui.selectable_value(
+                    &mut self.tx_click_mode,
+                    TxClickMode::PickMutSite,
+                    "🎯 点击选点突变位点",
+                );
+
+                ui.separator();
+
+                if ui.small_button("⏮").on_hover_text("首页").clicked() {
+                    self.tx_page_codon = 0;
+                }
+                if ui.small_button("◀ 上页").clicked() {
+                    self.tx_page_codon = self.tx_page_codon.saturating_sub(codons_per_page);
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "aa {}–{} / {}  (bp {}–{})",
+                        page_codon_start + 1,
+                        page_codon_end,
+                        total_codons,
+                        page_bp_start,
+                        page_bp_end
+                    ))
+                    .size(11.8)
+                    .monospace()
+                    .color(muted),
+                );
+                if ui.small_button("下页 ▶").clicked() {
+                    self.tx_page_codon = (self.tx_page_codon + codons_per_page).min(max_page_codon);
+                }
+                if ui.small_button("⏭").on_hover_text("末页").clicked() {
+                    self.tx_page_codon = max_page_codon;
+                }
+
+                ui.separator();
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.tx_jump_buf)
+                        .desired_width(64.0)
+                        .hint_text("位置")
+                        .font(FontId::monospace(11.5)),
+                );
+                if ui.small_button("跳 bp").clicked() {
+                    if let Ok(bp) = self.tx_jump_buf.trim().parse::<usize>() {
+                        let c = bp.saturating_sub(1) / 3;
+                        self.tx_page_codon = (c / codons_per_page * codons_per_page).min(max_page_codon);
+                    }
+                }
+                if ui.small_button("跳 aa").clicked() {
+                    if let Ok(aa_pos) = self.tx_jump_buf.trim().parse::<usize>() {
+                        let c = aa_pos.saturating_sub(1);
+                        self.tx_page_codon = (c / codons_per_page * codons_per_page).min(max_page_codon);
+                    }
+                }
+            });
+
+            if self.tx_click_mode == TxClickMode::PullPrimer {
+                let hint = if self.pull_anchor_waiting_end {
+                    format!(
+                        "已选起点 bp {}，请点击第二个碱基确定引物终点（当前默认范围 {}–{} bp，{} nt）",
+                        self.pull_start_1based,
+                        self.pull_start_1based,
+                        self.pull_end_1based,
+                        self.pull_end_1based.saturating_sub(self.pull_start_1based) + 1
+                    )
+                } else {
+                    "提示：点击任意碱基开始拉取手动引物，再次点击另一碱基确定终止位点；也可以用下方微调按钮精准增减 5'/3' 碱基。".to_string()
+                };
+                ui.label(RichText::new(hint).size(11.5).color(muted));
+            } else {
+                ui.label(
+                    RichText::new("提示：点击任意碱基设为点突变位点，下方将即时预览氨基酸改变并支持一键填入/自动生成点突变引物。")
+                        .size(11.5)
+                        .color(muted),
+                );
+            }
+
+            ui.add_space(6.0);
+
+            // 3. Codon-aligned interactive DNA / Complement / Protein rows (20 codons = 60 bp per row)
+            let row_bg = if dark {
+                Color32::from_rgb(18, 22, 29)
+            } else {
+                Color32::from_rgb(248, 250, 253)
+            };
+            let sel_bg = if dark {
+                Color32::from_rgb(35, 78, 126)
+            } else {
+                Color32::from_rgb(207, 231, 255)
+            };
+            let mut_bg = if dark {
+                Color32::from_rgb(168, 42, 42)
+            } else {
+                Color32::from_rgb(235, 68, 68)
+            };
+
+            egui::Frame::new()
+                .fill(row_bg)
+                .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("tx_codon_viewer_scroll", &prev.gene, &prev.tx))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let codons_per_row: usize = 20;
+                            let mut row_c = page_codon_start;
+                            while row_c < page_codon_end {
+                                let row_end = (row_c + codons_per_row).min(page_codon_end);
+                                let bp_lo = row_c * 3 + 1;
+                                let bp_hi = (row_end * 3).min(cds_len);
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                                    // Row coordinate gutter
+                                    ui.vertical(|ui| {
+                                        ui.set_min_width(66.0);
+                                        ui.label(
+                                            RichText::new(format!("aa {}", row_c + 1))
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(muted),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("5' {:>4}", bp_lo))
+                                                .size(10.5)
+                                                .monospace()
+                                                .strong()
+                                                .color(if dark {
+                                                    Color32::from_rgb(138, 184, 232)
+                                                } else {
+                                                    NAVY
+                                                }),
+                                        );
+                                        if self.tx_show_comp {
+                                            ui.label(
+                                                RichText::new(format!("3' {:>4}", bp_hi))
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(muted),
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new("蛋白")
+                                                .size(10.0)
+                                                .color(muted),
+                                        );
+                                    });
+
+                                    // Codon columns
+                                    for c_idx in row_c..row_end {
+                                        let c_bp0 = c_idx * 3;
+                                        let c_bp_end = (c_bp0 + 3).min(cds_len);
+                                        let codon_slice = &cds_bytes[c_bp0..c_bp_end];
+                                        let codon_str = String::from_utf8_lossy(codon_slice);
+                                        let aa1 = if codon_slice.len() == 3 {
+                                            codon_aa1(&codon_str)
+                                        } else {
+                                            '?'
+                                        };
+                                        let aa3 = if codon_slice.len() == 3 {
+                                            codon_aa3(&codon_str)
+                                        } else {
+                                            "..."
+                                        };
+
+                                        // Check if selected mutation is inside this codon
+                                        let mut_in_codon = self.selected_mut_pos.and_then(|mp| {
+                                            if mp >= c_bp0 + 1 && mp <= c_bp_end && codon_slice.len() == 3 {
+                                                let mut mb = codon_slice.to_vec();
+                                                mb[mp - (c_bp0 + 1)] = self.selected_mut_base as u8;
+                                                let ms = String::from_utf8_lossy(&mb).into_owned();
+                                                let maa1 = codon_aa1(&ms);
+                                                let maa3 = codon_aa3(&ms);
+                                                Some((mp, ms, maa1, maa3))
+                                            } else {
+                                                None
+                                            }
+                                        });
+
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(1.0, 1.5);
+                                            // Codon ruler every 5 codons (or codon 1 or mutated)
+                                            let ruler_txt = if mut_in_codon.is_some()
+                                                || c_idx == 0
+                                                || (c_idx + 1) % 5 == 0
+                                            {
+                                                format!("{:>3}", c_idx + 1)
+                                            } else {
+                                                "   ".to_string()
+                                            };
+                                            ui.label(
+                                                RichText::new(ruler_txt)
+                                                    .size(9.5)
+                                                    .monospace()
+                                                    .color(if mut_in_codon.is_some() {
+                                                        Color32::from_rgb(235, 82, 82)
+                                                    } else {
+                                                        muted
+                                                    }),
+                                            );
+
+                                            // 3 clickable DNA bases (5'->3')
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(1.0, 0.0);
+                                                for k in 0..codon_slice.len() {
+                                                    let bp_1 = c_bp0 + k + 1;
+                                                    let wt_ch = codon_slice[k] as char;
+                                                    let is_mut = self.selected_mut_pos == Some(bp_1);
+                                                    let in_pull = bp_1 >= self.pull_start_1based
+                                                        && bp_1 <= self.pull_end_1based;
+                                                    let cell_bg = if is_mut {
+                                                        mut_bg
+                                                    } else if in_pull {
+                                                        sel_bg
+                                                    } else {
+                                                        Color32::TRANSPARENT
+                                                    };
+                                                    let cell_fg = if is_mut {
+                                                        Color32::WHITE
+                                                    } else if in_pull {
+                                                        if dark {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            Color32::from_rgb(12, 46, 92)
+                                                        }
+                                                    } else {
+                                                        match wt_ch {
+                                                            'A' => if dark { Color32::from_rgb(118, 214, 134) } else { Color32::from_rgb(28, 128, 56) },
+                                                            'T' => if dark { Color32::from_rgb(245, 136, 136) } else { Color32::from_rgb(186, 42, 42) },
+                                                            'G' => if dark { Color32::from_rgb(240, 198, 102) } else { Color32::from_rgb(168, 108, 12) },
+                                                            'C' => if dark { Color32::from_rgb(122, 184, 248) } else { Color32::from_rgb(26, 96, 186) },
+                                                            _ => muted,
+                                                        }
+                                                    };
+                                                    let (rect, resp) = ui.allocate_exact_size(
+                                                        Vec2::new(12.5, 16.0),
+                                                        Sense::click(),
+                                                    );
+                                                    let draw_bg = if resp.hovered() && !is_mut {
+                                                        if dark {
+                                                            Color32::from_rgb(56, 72, 92)
+                                                        } else {
+                                                            Color32::from_rgb(225, 236, 248)
+                                                        }
+                                                    } else {
+                                                        cell_bg
+                                                    };
+                                                    if draw_bg != Color32::TRANSPARENT {
+                                                        ui.painter().rect_filled(
+                                                            rect,
+                                                            CornerRadius::same(2),
+                                                            draw_bg,
+                                                        );
+                                                    }
+                                                    let disp_ch = if is_mut {
+                                                        self.selected_mut_base
+                                                    } else {
+                                                        wt_ch
+                                                    };
+                                                    ui.painter().text(
+                                                        rect.center(),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        disp_ch.to_string(),
+                                                        FontId::monospace(11.8),
+                                                        cell_fg,
+                                                    );
+                                                    let tip = format!(
+                                                        "CDS 第 {} 位：WT {} · 密码子 #{} ({} → {} / {})",
+                                                        bp_1, wt_ch, c_idx + 1, codon_str, aa3, aa1
+                                                    );
+                                                    if resp.on_hover_text(tip).clicked() {
+                                                        match self.tx_click_mode {
+                                                            TxClickMode::PullPrimer => {
+                                                                if !self.pull_anchor_waiting_end {
+                                                                    self.pull_start_1based = bp_1;
+                                                                    self.pull_end_1based = (bp_1 + 23).min(cds_len);
+                                                                    self.pull_anchor_waiting_end = true;
+                                                                } else {
+                                                                    let a = self.pull_start_1based;
+                                                                    self.pull_start_1based = a.min(bp_1);
+                                                                    self.pull_end_1based = a.max(bp_1);
+                                                                    self.pull_anchor_waiting_end = false;
+                                                                }
+                                                            }
+                                                            TxClickMode::PickMutSite => {
+                                                                self.selected_mut_pos = Some(bp_1);
+                                                                if self.selected_mut_base == wt_ch {
+                                                                    self.selected_mut_base = match wt_ch {
+                                                                        'A' => 'G',
+                                                                        'G' => 'A',
+                                                                        'C' => 'T',
+                                                                        _ => 'C',
+                                                                    };
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+
+                                            // Optional complement strand (3'<-5')
+                                            if self.tx_show_comp {
+                                                let comp_s: String = codon_slice
+                                                    .iter()
+                                                    .map(|&b| comp_dna_char(b))
+                                                    .collect();
+                                                ui.label(
+                                                    RichText::new(comp_s)
+                                                        .size(10.5)
+                                                        .monospace()
+                                                        .color(muted),
+                                                );
+                                            }
+
+                                            // Protein label under codon
+                                            let (aa_txt, aa_col) = if let Some((_, _, maa1, maa3)) = &mut_in_codon {
+                                                let col = if *maa1 == aa1 {
+                                                    if dark {
+                                                        Color32::from_rgb(130, 210, 150)
+                                                    } else {
+                                                        OK_FG
+                                                    }
+                                                } else {
+                                                    Color32::from_rgb(235, 78, 78)
+                                                };
+                                                let lbl = if *maa1 == aa1 {
+                                                    format!("{}=", aa3)
+                                                } else {
+                                                    format!("{}→{}", aa1, maa3)
+                                                };
+                                                (lbl, col)
+                                            } else {
+                                                let col = if aa1 == 'M' {
+                                                    if dark {
+                                                        Color32::from_rgb(112, 224, 146)
+                                                    } else {
+                                                        OK_FG
+                                                    }
+                                                } else if aa1 == '*' {
+                                                    Color32::from_rgb(225, 76, 76)
+                                                } else if dark {
+                                                    Color32::from_rgb(198, 214, 232)
+                                                } else {
+                                                    Color32::from_rgb(44, 62, 82)
+                                                };
+                                                (format!("{}", aa3), col)
+                                            };
+                                            ui.label(
+                                                RichText::new(aa_txt)
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(aa_col),
+                                            )
+                                            .on_hover_text(format!(
+                                                "密码子 #{} ({})：{} ({}) · {}",
+                                                c_idx + 1,
+                                                codon_str,
+                                                aa3,
+                                                aa1,
+                                                aa_property_zh(aa1)
+                                            ));
+                                        });
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                row_c = row_end;
+                            }
+                        });
+                });
+
+            ui.add_space(8.0);
+
+            // 4. Synchronized Manual Primer Pulling & Point-Mutation Quick Controls
+            let panel_bg = if dark {
+                Color32::from_rgb(24, 30, 40)
+            } else {
+                Color32::from_rgb(244, 248, 253)
+            };
+
+            // 4A. Manual Primer Pulling Bar
+            egui::Frame::new()
+                .fill(panel_bg)
+                .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("✋ 手动拉引物工作台")
+                                .size(12.8)
+                                .strong()
+                                .color(if dark { Color32::WHITE } else { NAVY }),
+                        );
+                        ui.label(RichText::new("起始 bp:").size(11.5).color(muted));
+                        ui.add(
+                            egui::DragValue::new(&mut self.pull_start_1based)
+                                .range(1..=cds_len)
+                                .speed(1.0),
+                        );
+                        ui.label(RichText::new("终止 bp:").size(11.5).color(muted));
+                        ui.add(
+                            egui::DragValue::new(&mut self.pull_end_1based)
+                                .range(1..=cds_len)
+                                .speed(1.0),
+                        );
+                        if self.pull_end_1based < self.pull_start_1based {
+                            self.pull_end_1based = self.pull_start_1based;
+                        }
+
+                        // Quick 5'/3' nudge buttons
+                        if ui.small_button("5' -1").clicked() {
+                            self.pull_start_1based = self.pull_start_1based.saturating_sub(1).max(1);
+                        }
+                        if ui.small_button("5' +1").clicked() && self.pull_start_1based < self.pull_end_1based {
+                            self.pull_start_1based += 1;
+                        }
+                        if ui.small_button("3' -1").clicked() && self.pull_end_1based > self.pull_start_1based {
+                            self.pull_end_1based -= 1;
+                        }
+                        if ui.small_button("3' +1").clicked() {
+                            self.pull_end_1based = (self.pull_end_1based + 1).min(cds_len);
+                        }
+
+                        ui.separator();
+                        ui.selectable_value(
+                            &mut self.pull_dir,
+                            ManualPullDirection::Forward,
+                            "正向 (5'→3')",
+                        );
+                        ui.selectable_value(
+                            &mut self.pull_dir,
+                            ManualPullDirection::RevComp,
+                            "反向互补 (5'→3')",
+                        );
+                        ui.selectable_value(
+                            &mut self.pull_dir,
+                            ManualPullDirection::OverlapPair,
+                            "等长重叠一对 (F+R)",
+                        );
+                    });
+
+                    // Build pulled sequence (automatically incorporates selected point mutation if inside range)
+                    let mut raw_slice: Vec<u8> =
+                        cds_bytes[self.pull_start_1based - 1..self.pull_end_1based].to_vec();
+                    let mut mut_note = String::new();
+                    if let Some(mp) = self.selected_mut_pos {
+                        if mp >= self.pull_start_1based && mp <= self.pull_end_1based {
+                            let wt_ch = cds_bytes[mp - 1] as char;
+                            if self.selected_mut_base != wt_ch {
+                                raw_slice[mp - self.pull_start_1based] = self.selected_mut_base as u8;
+                                mut_note = format!("含点突变 {}{}>{}", mp, wt_ch, self.selected_mut_base);
+                            }
+                        }
+                    }
+                    let sense_seq = String::from_utf8_lossy(&raw_slice).into_owned();
+                    let rc_seq = reverse_complement(&sense_seq);
+                    let primary_seq = match self.pull_dir {
+                        ManualPullDirection::Forward | ManualPullDirection::OverlapPair => sense_seq.clone(),
+                        ManualPullDirection::RevComp => rc_seq.clone(),
+                    };
+                    let tm_res = calc_oligo_tm(&primary_seq, &OligoTmParams::default());
+                    let gc = gc_percent(&primary_seq);
+                    let end3: String = primary_seq
+                        .chars()
+                        .rev()
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let lbl_prefix = match self.pull_dir {
+                            ManualPullDirection::Forward => "正向 5'→3':",
+                            ManualPullDirection::RevComp => "反向 5'→3':",
+                            ManualPullDirection::OverlapPair => "正向 F 5'→3':",
+                        };
+                        ui.label(RichText::new(lbl_prefix).size(11.5).strong().color(muted));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&primary_seq)
+                                    .monospace()
+                                    .size(12.2)
+                                    .strong()
+                                    .color(if dark { Color32::WHITE } else { NAVY }),
+                            )
+                            .selectable(true),
+                        );
+                    });
+                    if self.pull_dir == ManualPullDirection::OverlapPair {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("反向 R 5'→3':").size(11.5).strong().color(muted));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&rc_seq)
+                                        .monospace()
+                                        .size(12.2)
+                                        .color(if dark { theme::TEXT_DARK } else { Color32::from_rgb(35, 52, 72) }),
+                                )
+                                .selectable(true),
+                            );
+                        });
+                    }
+
+                    ui.add_space(3.0);
+                    ui.horizontal_wrapped(|ui| {
+                        theme::chip(
+                            ui,
+                            &format!("长度 {} nt", primary_seq.len()),
+                            OK_BG,
+                            OK_FG,
+                        );
+                        theme::chip(
+                            ui,
+                            &format!("Tm {:.1}°C", tm_res.thermo_tm),
+                            MK_BG,
+                            MK_FG,
+                        );
+                        theme::chip(
+                            ui,
+                            &format!("GC {:.1}%", gc),
+                            IGN_BG,
+                            IGN_FG,
+                        );
+                        theme::chip(
+                            ui,
+                            &format!("3'端: {}", end3),
+                            if end3.ends_with('G') || end3.ends_with('C') {
+                                OK_BG
+                            } else {
+                                WARN_BG
+                            },
+                            if end3.ends_with('G') || end3.ends_with('C') {
+                                OK_FG
+                            } else {
+                                WARN_FG
+                            },
+                        );
+                        if !mut_note.is_empty() {
+                            theme::chip(ui, &mut_note, BAD_BG, BAD_FG);
+                        }
+
+                        ui.separator();
+                        if theme::mini_btn(ui, "➕ 添加到手动引物列表", dark).clicked() {
+                            let s1 = self.pull_start_1based;
+                            let e1 = self.pull_end_1based;
+                            match self.pull_dir {
+                                ManualPullDirection::Forward => {
+                                    self.manual_primers.push(ManualPulledPrimer {
+                                        name: format!("{}_M{}_{}F", prev.gene, s1, e1),
+                                        direction: "正向 F".to_string(),
+                                        strand: PrimerStrand::Sense,
+                                        start_1based: s1,
+                                        end_1based: e1,
+                                        seq: sense_seq.clone(),
+                                        mut_note: mut_note.clone(),
+                                        tm_thermo: tm_res.thermo_tm,
+                                        gc,
+                                    });
+                                }
+                                ManualPullDirection::RevComp => {
+                                    self.manual_primers.push(ManualPulledPrimer {
+                                        name: format!("{}_M{}_{}R", prev.gene, s1, e1),
+                                        direction: "反向 R".to_string(),
+                                        strand: PrimerStrand::AntiSense,
+                                        start_1based: s1,
+                                        end_1based: e1,
+                                        seq: rc_seq.clone(),
+                                        mut_note: mut_note.clone(),
+                                        tm_thermo: tm_res.thermo_tm,
+                                        gc,
+                                    });
+                                }
+                                ManualPullDirection::OverlapPair => {
+                                    let tm_r = calc_oligo_tm(&rc_seq, &OligoTmParams::default()).thermo_tm;
+                                    self.manual_primers.push(ManualPulledPrimer {
+                                        name: format!("{}_M{}_{}F", prev.gene, s1, e1),
+                                        direction: "重叠 F".to_string(),
+                                        strand: PrimerStrand::Sense,
+                                        start_1based: s1,
+                                        end_1based: e1,
+                                        seq: sense_seq.clone(),
+                                        mut_note: mut_note.clone(),
+                                        tm_thermo: tm_res.thermo_tm,
+                                        gc,
+                                    });
+                                    self.manual_primers.push(ManualPulledPrimer {
+                                        name: format!("{}_M{}_{}R", prev.gene, s1, e1),
+                                        direction: "重叠 R".to_string(),
+                                        strand: PrimerStrand::AntiSense,
+                                        start_1based: s1,
+                                        end_1based: e1,
+                                        seq: rc_seq.clone(),
+                                        mut_note: mut_note.clone(),
+                                        tm_thermo: tm_r,
+                                        gc,
+                                    });
+                                }
+                            }
+                            self.status = format!(
+                                "已手动拉取 {}–{} bp 引物（当前列表共 {} 条）",
+                                s1,
+                                e1,
+                                self.manual_primers.len()
+                            );
+                        }
+                        if theme::mini_btn(ui, "📥 直接入引物库", dark).clicked() {
+                            let s1 = self.pull_start_1based;
+                            let e1 = self.pull_end_1based;
+                            let batch = match self.pull_dir {
+                                ManualPullDirection::Forward => {
+                                    vec![(format!("{}_M{}_{}F", prev.gene, s1, e1), sense_seq.clone())]
+                                }
+                                ManualPullDirection::RevComp => {
+                                    vec![(format!("{}_M{}_{}R", prev.gene, s1, e1), rc_seq.clone())]
+                                }
+                                ManualPullDirection::OverlapPair => vec![
+                                    (format!("{}_M{}_{}F", prev.gene, s1, e1), sense_seq.clone()),
+                                    (format!("{}_M{}_{}R", prev.gene, s1, e1), rc_seq.clone()),
+                                ],
+                            };
+                            actions.push(MutAction::SendToDatabase {
+                                gene: prev.gene.clone(),
+                                primers: batch,
+                            });
+                        }
+                        if theme::mini_btn(ui, "📋 复制", dark).clicked() {
+                            let clip = if self.pull_dir == ManualPullDirection::OverlapPair {
+                                format!("{}\n{}", sense_seq, rc_seq)
+                            } else {
+                                primary_seq.clone()
+                            };
+                            actions.push(MutAction::CopyText(
+                                clip,
+                                format!("已复制手动拉取引物 ({}–{} bp)", self.pull_start_1based, self.pull_end_1based),
+                            ));
+                        }
+                    });
+                });
+
+            ui.add_space(6.0);
+
+            // 4B. Point-Mutation Quick Picker & 1-Click Auto-Generate
+            egui::Frame::new()
+                .fill(panel_bg)
+                .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("🎯 选中点突变位点 & 自动生成")
+                                .size(12.8)
+                                .strong()
+                                .color(if dark { Color32::WHITE } else { NAVY }),
+                        );
+                        if let Some(mp) = self.selected_mut_pos.filter(|&p| p >= 1 && p <= cds_len) {
+                            let wt_ch = cds_bytes[mp - 1] as char;
+                            let c_idx = (mp - 1) / 3;
+                            let c_off = (mp - 1) % 3;
+                            let c_start = c_idx * 3;
+                            let mut aa_preview = String::new();
+                            if c_start + 3 <= cds_len {
+                                let wt_c = String::from_utf8_lossy(&cds_bytes[c_start..c_start + 3]).into_owned();
+                                let mut mb = cds_bytes[c_start..c_start + 3].to_vec();
+                                mb[c_off] = self.selected_mut_base as u8;
+                                let mut_c = String::from_utf8_lossy(&mb).into_owned();
+                                let waa3 = codon_aa3(&wt_c);
+                                let maa3 = codon_aa3(&mut_c);
+                                let waa1 = codon_aa1(&wt_c);
+                                let maa1 = codon_aa1(&mut_c);
+                                aa_preview = format!(
+                                    "aa #{} : {} ({}) → {} ({}) [{}→{}]",
+                                    c_idx + 1,
+                                    waa3,
+                                    wt_c,
+                                    maa3,
+                                    mut_c,
+                                    aa_property_zh(waa1),
+                                    aa_property_zh(maa1)
+                                );
+                            }
+
+                            theme::chip(
+                                ui,
+                                &format!("c.{}{}>{}", mp, wt_ch, self.selected_mut_base),
+                                BAD_BG,
+                                BAD_FG,
+                            );
+                            ui.label(RichText::new("突变为:").size(11.5).color(muted));
+                            for b in ['A', 'C', 'G', 'T'] {
+                                let enabled = b != wt_ch;
+                                let selected = self.selected_mut_base == b;
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            RichText::new(b.to_string()).monospace().strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_mut_base = b;
+                                    }
+                                });
+                            }
+                            if !aa_preview.is_empty() {
+                                ui.label(RichText::new(aa_preview).size(11.5).strong().color(if dark {
+                                    Color32::from_rgb(248, 194, 130)
+                                } else {
+                                    Color32::from_rgb(156, 74, 14)
+                                }));
+                            }
+
+                            let mut_tag = format!("{}{}>{}", mp, wt_ch, self.selected_mut_base);
+                            if theme::mini_btn(ui, "➕ 填入位点框", dark).clicked() {
+                                if self.muts_input.trim().is_empty() {
+                                    self.muts_input = mut_tag.clone();
+                                } else if !self.muts_input.contains(&mut_tag) {
+                                    self.muts_input = format!("{}, {}", self.muts_input.trim(), mut_tag);
+                                }
+                            }
+                            if theme::mini_btn(ui, "⚡ 一键自动生成引物", dark).clicked() && !self.busy {
+                                self.muts_input = mut_tag.clone();
+                                if prev.from_custom_cds {
+                                    actions.push(MutAction::RunMutateCustomCds {
+                                        name: prev.gene.clone(),
+                                        tx: prev.tx.clone(),
+                                        cds: prev.cds_seq.clone(),
+                                        muts: mut_tag,
+                                    });
+                                } else {
+                                    actions.push(MutAction::RunMutate {
+                                        gid: prev.gene.clone(),
+                                        muts: mut_tag,
+                                        tx: prev.tx.clone(),
+                                    });
+                                }
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new("切换到「🎯 点击选点突变位点」并在上方序列点击任意碱基，即可实时对照密码子/氨基酸变化并一键自动生成引物。")
+                                    .size(11.5)
+                                    .color(muted),
+                            );
+                        }
+                    });
+                });
+
+            // 5. Manually Pulled Primers List (with Primer DB Action Menus)
+            if !self.manual_primers.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "📋 已手动拉取引物 ({} 条，支持引物库同款菜单操作)",
+                            self.manual_primers.len()
+                        ))
+                        .size(12.5)
+                        .strong(),
+                    );
+                    if theme::mini_btn(ui, "📥 全部导入引物库", dark).clicked() {
+                        let batch = self
+                            .manual_primers
+                            .iter()
+                            .map(|mp| (mp.name.clone(), mp.seq.clone()))
+                            .collect();
+                        actions.push(MutAction::SendToDatabase {
+                            gene: prev.gene.clone(),
+                            primers: batch,
+                        });
+                    }
+                    if theme::mini_btn(ui, "📋 复制全部(TSV)", dark).clicked() {
+                        let mut lines = vec!["Name\tDirection\tRange_bp\tSequence_5to3\tLen\tTm_C\tGC_pct\tNote".to_string()];
+                        for mp in &self.manual_primers {
+                            lines.push(format!(
+                                "{}\t{}\t{}-{}\t{}\t{}\t{:.1}\t{:.1}\t{}",
+                                mp.name,
+                                mp.direction,
+                                mp.start_1based,
+                                mp.end_1based,
+                                mp.seq,
+                                mp.seq.len(),
+                                mp.tm_thermo,
+                                mp.gc,
+                                mp.mut_note
+                            ));
+                        }
+                        actions.push(MutAction::CopyText(
+                            lines.join("\n"),
+                            format!("已复制 {} 条手动拉取引物表(TSV)", self.manual_primers.len()),
+                        ));
+                    }
+                    if theme::mini_btn(ui, "清空列表", dark).clicked() {
+                        self.manual_primers.clear();
+                    }
+                });
+
+                ui.add_space(4.0);
+                let mut remove_idx: Option<usize> = None;
+                let mut menu_actions = Vec::new();
+                for (mi, mp) in self.manual_primers.iter().enumerate() {
+                    egui::Frame::new()
+                        .fill(row_bg)
+                        .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&mp.name).strong().size(11.8));
+                                theme::chip(ui, &mp.direction, MK_BG, MK_FG);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}–{} bp · {} nt · Tm {:.1}°C · GC {:.1}%",
+                                        mp.start_1based,
+                                        mp.end_1based,
+                                        mp.seq.len(),
+                                        mp.tm_thermo,
+                                        mp.gc
+                                    ))
+                                    .size(11.0)
+                                    .color(muted),
+                                );
+                                if !mp.mut_note.is_empty() {
+                                    theme::chip(ui, &mp.mut_note, BAD_BG, BAD_FG);
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(&mp.seq).monospace().size(11.5))
+                                        .selectable(true),
+                                );
+                                ui.push_id(("manual_primer_menu", mi), |ui| {
+                                    draw_primer_card_menu(
+                                        ui,
+                                        &mp.name,
+                                        &mp.seq,
+                                        None,
+                                        mp.strand,
+                                        None,
+                                        &format!(
+                                            "Manual {} ({}–{} bp) {}",
+                                            prev.tx, mp.start_1based, mp.end_1based, mp.mut_note
+                                        ),
+                                        dark,
+                                        &mut menu_actions,
+                                    );
+                                });
+                                if ui.small_button("✕").on_hover_text("移出列表").clicked() {
+                                    remove_idx = Some(mi);
+                                }
+                            });
+                        });
+                    ui.add_space(3.0);
+                }
+                if let Some(ri) = remove_idx {
+                    if ri < self.manual_primers.len() {
+                        self.manual_primers.remove(ri);
+                    }
+                }
+                for ma in menu_actions {
+                    actions.push(MutAction::PrimerMenu(ma));
+                }
             }
         });
     }

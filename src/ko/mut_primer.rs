@@ -61,6 +61,13 @@ fn codon_aa(codon: &str) -> &'static str {
     }
 }
 
+pub fn codon_aa3(codon: &str) -> &'static str {
+    match codon_aa(codon) {
+        "*" => "Stop",
+        x => x,
+    }
+}
+
 pub fn codon_aa1(codon: &str) -> char {
     match codon {
         "TTT" | "TTC" => 'F',
@@ -677,6 +684,269 @@ fn get_outer_78(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscriptCdsPreview {
+    pub gene: String,
+    pub tx: String,
+    pub chrom: String,
+    pub strand: String,
+    pub start: i64,
+    pub end: i64,
+    pub cds_seq: String,
+    pub protein_1letter: String,
+    pub is_atg: bool,
+    pub mod3_ok: bool,
+    pub from_custom_cds: bool,
+}
+
+/// Resolve either a gene ID / alias OR a direct transcript ID (e.g. `FG2G33560T1`).
+/// Returns `(gene_id, matched_transcript_opt)`.
+pub fn resolve_gene_or_transcript(ds: &GenomeDataset, id_raw: &str) -> Option<(String, Option<String>)> {
+    let q = id_raw.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let q_up = q.to_ascii_uppercase();
+    // Check exact transcript ID match first before returning a bare gene ID
+    // (ds.resolve() strips transcript suffixes such as T0).
+    if let Some(gid) = ds.resolve(q) {
+        if let Some(g) = ds.genes.get(&gid) {
+            if let Some(tid) = g.tx.iter().find(|t| t.to_ascii_uppercase() == q_up) {
+                return Some((gid, Some(tid.clone())));
+            }
+        }
+        return Some((gid, None));
+    }
+    for (gid, g) in &ds.genes {
+        if let Some(tid) = g.tx.iter().find(|t| t.to_ascii_uppercase() == q_up) {
+            return Some((gid.clone(), Some(tid.clone())));
+        }
+    }
+    None
+}
+
+/// Load a transcript's spliced CDS and translated 1-letter protein directly from the active genome
+/// for interactive DNA/protein alignment viewing and manual/automatic primer design.
+pub fn load_transcript_cds_preview(
+    ds: &GenomeDataset,
+    id_raw: &str,
+    tx_override: Option<&str>,
+) -> Result<(TranscriptCdsPreview, Vec<TxSummary>)> {
+    let Some((gid, resolved_tx)) = resolve_gene_or_transcript(ds, id_raw) else {
+        bail!("未找到基因或转录本 {}（可输入基因号、转录本号，或直接粘贴 CDS 序列）", id_raw.trim());
+    };
+    let g = &ds.genes[&gid];
+    let tx_list = list_cds_transcripts(g);
+    if tx_list.is_empty() {
+        bail!("基因 {} 没有非 lncRNA 的 CDS 编码注释", gid);
+    }
+    let chosen_tx = tx_override
+        .filter(|t| !t.is_empty() && tx_list.iter().any(|x| x.tx == *t))
+        .map(|s| s.to_string())
+        .or_else(|| resolved_tx.filter(|t| tx_list.iter().any(|x| x.tx == *t)))
+        .unwrap_or_else(|| tx_list[0].tx.clone());
+    let cmap = build_cds_map(ds, g, &chosen_tx)?;
+    let cds_seq = String::from_utf8_lossy(&cmap.cds_seq).to_ascii_uppercase();
+    let protein_1letter = translate_cds_1letter(&cmap.cds_seq);
+    Ok((
+        TranscriptCdsPreview {
+            gene: gid,
+            tx: chosen_tx,
+            chrom: cmap.chrom,
+            strand: cmap.strand.to_string(),
+            start: g.start,
+            end: g.end,
+            cds_seq,
+            protein_1letter,
+            is_atg: cmap.is_atg,
+            mod3_ok: cmap.mod3_ok,
+            from_custom_cds: false,
+        },
+        tx_list,
+    ))
+}
+
+/// Strip FASTA header lines, whitespace, and digits, converting U->T and keeping A/C/G/T/N.
+pub fn sanitize_cds_input(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with('>') {
+            continue;
+        }
+        for b in t.bytes() {
+            match b.to_ascii_uppercase() {
+                b'A' | b'C' | b'G' | b'T' | b'N' => out.push(b.to_ascii_uppercase() as char),
+                b'U' => out.push('T'),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Design overlap-extension point mutation primers directly from a pasted or imported
+/// transcript CDS sequence (no genome dataset required).
+pub fn design_mutations_from_cds(
+    name: &str,
+    tx_label: &str,
+    cds_raw: &str,
+    muts_raw: &str,
+    thermo: &ThermoCalc,
+) -> Result<MutResult> {
+    let cds_clean = sanitize_cds_input(cds_raw);
+    if cds_clean.len() < 30 {
+        bail!(
+            "转录本 CDS 序列过短（当前 {} bp，至少需要 30 bp 才能设计重叠点突变引物）",
+            cds_clean.len()
+        );
+    }
+    let cds_bytes = cds_clean.as_bytes().to_vec();
+    let muts = parse_mutations(muts_raw)?;
+    let gene_name = if name.trim().is_empty() {
+        "CustomCDS".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    let chosen_tx = if tx_label.trim().is_empty() {
+        format!("{}_CDS", gene_name)
+    } else {
+        tx_label.trim().to_string()
+    };
+
+    let mut global_notes = vec![
+        "基于直接输入的转录本 CDS 序列设计等长重叠点突变引物（Mut-F / Mut-R）；如需外侧引物 7F/8R 可在卡片下拉菜单中从引物库指定".to_string(),
+    ];
+    if !cds_bytes.starts_with(b"ATG") {
+        global_notes.push("提示：该转录本 CDS 不以 ATG 开头，请核实阅读框起始位置".to_string());
+    }
+    if cds_bytes.len() % 3 != 0 {
+        global_notes.push(format!(
+            "提示：CDS 长度（{} bp）非 3 的倍数，蛋白翻译结果仅供参考",
+            cds_bytes.len()
+        ));
+    }
+
+    let mut mut_cds_bytes = cds_bytes.clone();
+    let mut items = Vec::with_capacity(muts.len());
+
+    for (idx0, m) in muts.iter().enumerate() {
+        let idx = idx0 + 1;
+        let pos = m.pos;
+        if pos < 1 || pos > cds_bytes.len() {
+            bail!(
+                "突变位点 {} 超出 {} 的 CDS 长度范围（1–{} bp）",
+                pos,
+                chosen_tx,
+                cds_bytes.len()
+            );
+        }
+        let wt_base = cds_bytes[pos - 1] as char;
+        if let Some(expected_wt) = m.wt {
+            if expected_wt != wt_base {
+                bail!(
+                    "第 {} 位参考碱基校验失败：{} 实际为 {}（你输入了 {}>{}），请核对序列或位点",
+                    pos, chosen_tx, wt_base, expected_wt, m.mut_base
+                );
+            }
+        }
+        if m.mut_base == wt_base {
+            bail!("第 {} 位原本就是 {}，没有发生突变", pos, wt_base);
+        }
+        mut_cds_bytes[pos - 1] = m.mut_base.to_ascii_uppercase() as u8;
+        let g_pos = pos as i64;
+        let aa = aa_change(&cds_bytes, pos, m.mut_base);
+        let seq_comparison = build_mut_seq_comparison(&cds_bytes, pos, m.mut_base);
+        let (pair, candidates) =
+            pick_overlap_candidates(&cds_bytes, g_pos, '+', m.mut_base, thermo, 60.0, 60.0)?;
+
+        let mut notes = Vec::new();
+        if aa.kind == "nonsense" {
+            notes.push("产生提前终止密码子".to_string());
+        }
+        if aa.kind == "synonymous" {
+            notes.push("同义突变（不改变氨基酸）".to_string());
+        }
+        if pair.hp <= -4.0 {
+            notes.push(format!("发夹 ΔG={:.2} 偏强，建议关注退火", pair.hp));
+        }
+        if pair.hd <= -9.0 {
+            notes.push(format!("自二聚 ΔG={:.2} 偏强，建议 PAGE 纯化", pair.hd));
+        }
+
+        let name_f = if muts.len() > 1 {
+            format!("Mut{}-F", idx)
+        } else {
+            "Mut-F".to_string()
+        };
+        let name_r = if muts.len() > 1 {
+            format!("Mut{}-R", idx)
+        } else {
+            "Mut-R".to_string()
+        };
+        items.push(MutItem {
+            idx,
+            name_f,
+            name_r,
+            pos,
+            wt: wt_base.to_string(),
+            mut_base: m.mut_base.to_string(),
+            mut_tag: format!("c.{}{}>{}", pos, wt_base, m.mut_base),
+            g_pos,
+            aa,
+            splice_dist: 999,
+            pair,
+            left_len: None,
+            right_len: None,
+            full_len: None,
+            dtm_left: None,
+            dtm_right: None,
+            ta_left: None,
+            ta_right: None,
+            f7: None,
+            r8: None,
+            notes,
+            candidates,
+            seq_comparison,
+        });
+    }
+
+    let wt_cds = cds_clean;
+    let mut_cds_all = String::from_utf8_lossy(&mut_cds_bytes).to_ascii_uppercase();
+    let wt_protein = translate_cds_1letter(&cds_bytes);
+    let mut_protein_all = translate_cds_1letter(&mut_cds_bytes);
+    let cds_len = cds_bytes.len();
+
+    let mut res = MutResult {
+        gene: gene_name,
+        tx: chosen_tx.clone(),
+        tx_list: vec![TxSummary {
+            tx: chosen_tx,
+            cds_len: cds_len as i64,
+            n_exons: 1,
+        }],
+        chrom: "CustomCDS".to_string(),
+        strand: "+".to_string(),
+        start: 1,
+        end: cds_len as i64,
+        cds_len,
+        segs: vec![[1, cds_len as i64]],
+        global_notes,
+        items,
+        f7: None,
+        r8: None,
+        svg: String::new(),
+        text: String::new(),
+        wt_cds,
+        mut_cds_all,
+        wt_protein,
+        mut_protein_all,
+    };
+    res.svg = build_mut_svg(&res, 1000);
+    res.text = render_mut(&res);
+    Ok(res)
+}
+
 pub fn design_mutations(
     ds: &GenomeDataset,
     cfg: &Config,
@@ -686,8 +956,8 @@ pub fn design_mutations(
     tx: Option<&str>,
     outer_78: Option<&IndexMap<String, Primer>>,
 ) -> Result<MutResult> {
-    let Some(gid) = ds.resolve(gid_raw) else {
-        bail!("未找到基因 {}（请检查编号，或改用别名编号）", gid_raw.trim());
+    let Some((gid, resolved_tx)) = resolve_gene_or_transcript(ds, gid_raw) else {
+        bail!("未找到基因或转录本 {}（请检查编号，或改用别名/直接粘贴 CDS）", gid_raw.trim());
     };
     let g = &ds.genes[&gid];
     let tx_list = list_cds_transcripts(g);
@@ -697,6 +967,7 @@ pub fn design_mutations(
     let chosen_tx = tx
         .filter(|t| !t.is_empty() && tx_list.iter().any(|x| x.tx == *t))
         .map(|s| s.to_string())
+        .or_else(|| resolved_tx.filter(|t| tx_list.iter().any(|x| x.tx == *t)))
         .unwrap_or_else(|| tx_list[0].tx.clone());
     let cmap = build_cds_map(ds, g, &chosen_tx)?;
     let ch = &ds.seqs[&cmap.chrom];

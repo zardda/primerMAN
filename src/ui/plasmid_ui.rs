@@ -2,7 +2,9 @@ use crate::bio::auto_annotate::{
     auto_annotate_plasmid, load_custom_feature_templates, AutoAnnotateOptions, FeatureTemplate,
 };
 use crate::bio::plasmid_io::{
-    choose_tick_step, export_plasmid_svg, load_plasmid_from_file, save_plasmid_to_file,
+    choose_tick_step, export_plasmid_svg_filtered, group_restriction_cuts,
+    layout_circular_cut_labels, layout_linear_cut_labels, load_plasmid_from_file,
+    save_plasmid_to_file, GroupedCutSite,
 };
 use crate::bio::restriction::{analyze_restriction_sites, RestrictionAnalysisResult};
 use crate::model::enzyme::RestrictionEnzyme;
@@ -11,6 +13,13 @@ use crate::model::sequence::SequenceDocument;
 use crate::ui::app::{PrimerManApp, WorkspaceTab};
 use crate::ui::tr;
 use eframe::egui;
+use std::collections::HashSet;
+
+const COMMON_CLONING_ENZYMES: [&str; 24] = [
+    "EcoRI", "BamHI", "HindIII", "XhoI", "XbaI", "KpnI", "SacI", "SalI", "PstI", "SpeI", "NotI",
+    "NcoI", "NdeI", "BglII", "EcoRV", "SmaI", "ApaI", "ClaI", "NheI", "AgeI", "AvrII", "BsaI",
+    "BsmBI", "BbsI",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapViewMode {
@@ -22,6 +31,7 @@ pub enum MapViewMode {
 pub enum EnzymeDisplayFilter {
     UniqueOnly,
     MaxTwoCuts,
+    CustomSelected,
     SelectedAll,
     None,
 }
@@ -33,6 +43,9 @@ pub struct PlasmidMapState {
     pub rotation_deg: f32,
     pub linear_pan_frac: f32,
     pub enzyme_filter: EnzymeDisplayFilter,
+    pub custom_enzymes: HashSet<String>,
+    pub enzyme_search: String,
+    pub show_enzyme_picker: bool,
     pub show_feature_labels: bool,
     pub show_ruler_ticks: bool,
     pub selected_feature_idx: Option<usize>,
@@ -62,6 +75,9 @@ impl Default for PlasmidMapState {
             rotation_deg: 0.0,
             linear_pan_frac: 0.0,
             enzyme_filter: EnzymeDisplayFilter::UniqueOnly,
+            custom_enzymes: HashSet::new(),
+            enzyme_search: String::new(),
+            show_enzyme_picker: true,
             show_feature_labels: true,
             show_ruler_ticks: true,
             selected_feature_idx: Some(0),
@@ -166,7 +182,25 @@ impl PlasmidMapState {
 
     fn ensure_cuts(&mut self, enzymes: &[RestrictionEnzyme]) {
         if self.cuts_dirty || self.cached_cuts.is_none() {
-            self.cached_cuts = Some(analyze_restriction_sites(&self.doc.sequence, 1, enzymes));
+            // Scan all enzymes in the catalog so the user can freely check/uncheck any cutter on the plasmid map
+            let mut all_en: Vec<RestrictionEnzyme> = enzymes.to_vec();
+            for e in &mut all_en {
+                e.selected = true;
+            }
+            let res = analyze_restriction_sites(&self.doc.sequence, 1, &all_en);
+            // Seed custom enzyme set with common cloning cutters on first load if empty
+            if self.custom_enzymes.is_empty() {
+                for hit in &res.hits {
+                    if hit.sites.len() == 1
+                        && COMMON_CLONING_ENZYMES
+                            .iter()
+                            .any(|&c| c.eq_ignore_ascii_case(&hit.enzyme.name))
+                    {
+                        self.custom_enzymes.insert(hit.enzyme.name.clone());
+                    }
+                }
+            }
+            self.cached_cuts = Some(res);
             self.cuts_dirty = false;
         }
     }
@@ -342,17 +376,40 @@ pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
 
         ui.separator();
         ui.label(egui::RichText::new(tr(zh, "Enzymes:", "酶切标尺:")).small());
+        let custom_lbl = format!(
+            "{} ({})",
+            tr(zh, "Custom", "自选内切酶"),
+            app.plasmid_map.custom_enzymes.len()
+        );
         for (mode, lbl) in [
-            (EnzymeDisplayFilter::UniqueOnly, tr(zh, "Unique (1x)", "单切点(1x)")),
-            (EnzymeDisplayFilter::MaxTwoCuts, tr(zh, "≤2 Cuts", "≤2切点")),
-            (EnzymeDisplayFilter::SelectedAll, tr(zh, "All Selected", "全部已选")),
-            (EnzymeDisplayFilter::None, tr(zh, "Hide", "隐藏")),
+            (EnzymeDisplayFilter::UniqueOnly, tr(zh, "Unique (1x)", "单切点(1x)").to_string()),
+            (EnzymeDisplayFilter::MaxTwoCuts, tr(zh, "≤2 Cuts", "≤2切点").to_string()),
+            (EnzymeDisplayFilter::CustomSelected, custom_lbl),
+            (EnzymeDisplayFilter::SelectedAll, tr(zh, "All Cutters", "全部切点").to_string()),
+            (EnzymeDisplayFilter::None, tr(zh, "Hide", "隐藏").to_string()),
         ] {
             if ui
                 .selectable_label(app.plasmid_map.enzyme_filter == mode, lbl)
                 .clicked()
             {
                 app.plasmid_map.enzyme_filter = mode;
+                if mode == EnzymeDisplayFilter::CustomSelected {
+                    app.plasmid_map.show_enzyme_picker = true;
+                }
+            }
+        }
+        if ui
+            .small_button(tr(zh, "✂ Pick Enzymes", "✂ 勾选内切酶"))
+            .on_hover_text(tr(
+                zh,
+                "Open or focus the custom restriction enzyme picker on the right",
+                "在右侧面板展开/折叠自定义内切酶勾选列表",
+            ))
+            .clicked()
+        {
+            app.plasmid_map.show_enzyme_picker = !app.plasmid_map.show_enzyme_picker;
+            if app.plasmid_map.show_enzyme_picker {
+                app.plasmid_map.enzyme_filter = EnzymeDisplayFilter::CustomSelected;
             }
         }
         ui.checkbox(
@@ -396,10 +453,10 @@ pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
     ui.separator();
 
     // -----------------------------------------------------------------------
-    // Split Canvas (Left) + Feature & Auto-Annotation Inspector (Right)
+    // Split Canvas (Left) + Feature & Enzyme Inspector (Right)
     // -----------------------------------------------------------------------
     let avail = ui.available_size();
-    let inspector_w = if avail.x > 820.0 { 355.0 } else { (avail.x * 0.40).max(250.0) };
+    let inspector_w = if avail.x > 820.0 { 365.0 } else { (avail.x * 0.40).max(255.0) };
     let map_w = (avail.x - inspector_w - 10.0).max(280.0);
     let map_h = avail.y.max(380.0);
 
@@ -434,32 +491,19 @@ pub fn draw(app: &mut PrimerManApp, _ctx: &egui::Context, ui: &mut egui::Ui) {
     }
 }
 
-fn collect_filtered_cuts(state: &PlasmidMapState) -> Vec<(usize, String, String)> {
-    let mut out = Vec::new();
-    let max_cuts = match state.enzyme_filter {
-        EnzymeDisplayFilter::UniqueOnly => Some(1usize),
-        EnzymeDisplayFilter::MaxTwoCuts => Some(2usize),
-        EnzymeDisplayFilter::SelectedAll => None,
-        EnzymeDisplayFilter::None => return out,
+fn collect_grouped_cuts(state: &PlasmidMapState) -> Vec<GroupedCutSite> {
+    let Some(res) = &state.cached_cuts else {
+        return Vec::new();
     };
-    if let Some(res) = &state.cached_cuts {
-        for hit in &res.hits {
-            if let Some(cap) = max_cuts {
-                if hit.sites.len() > cap {
-                    continue;
-                }
-            }
-            for s in &hit.sites {
-                out.push((
-                    s.pos_0based,
-                    hit.enzyme.name.clone(),
-                    format!("{} ({} bp)", hit.enzyme.name, s.pos_0based + 1),
-                ));
-            }
+    match state.enzyme_filter {
+        EnzymeDisplayFilter::None => Vec::new(),
+        EnzymeDisplayFilter::UniqueOnly => group_restriction_cuts(res, 1, None),
+        EnzymeDisplayFilter::MaxTwoCuts => group_restriction_cuts(res, 2, None),
+        EnzymeDisplayFilter::CustomSelected => {
+            group_restriction_cuts(res, 0, Some(&state.custom_enzymes))
         }
+        EnzymeDisplayFilter::SelectedAll => group_restriction_cuts(res, 0, None),
     }
-    out.sort_by_key(|(p, _, _)| *p);
-    out
 }
 
 fn draw_circular_map(
@@ -677,38 +721,85 @@ fn draw_circular_map(
         state.sync_editor_from_selected();
     }
 
-    // Restriction enzyme radial cut callouts
-    let cuts = collect_filtered_cuts(state);
+    // Restriction enzyme collision-free 2-column elbow callouts
+    let grouped_cuts = collect_grouped_cuts(state);
     let cut_line_col = if dark {
-        egui::Color32::from_rgb(110, 128, 152)
+        egui::Color32::from_rgb(115, 138, 166)
     } else {
-        egui::Color32::from_rgb(148, 163, 184)
+        egui::Color32::from_rgb(138, 156, 178)
     };
     let cut_txt_col = if dark {
-        egui::Color32::from_rgb(205, 224, 248)
+        egui::Color32::from_rgb(212, 230, 252)
     } else {
         egui::Color32::from_rgb(15, 23, 42)
     };
-    for (i, (pos0, _name, full_lbl)) in cuts.iter().take(48).enumerate() {
-        let ang =
-            (*pos0 as f32 / n as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2 + rot_rad;
-        let dir = egui::vec2(ang.cos(), ang.sin());
-        let p_in = center + dir * (base_r + 2.0);
-        let out_r = base_r + 88.0 + ((i % 2) as f32) * 16.0;
-        let p_out = center + dir * out_r;
-        painter.line_segment([p_in, p_out], egui::Stroke::new(0.9_f32, cut_line_col));
-        let align = if dir.x >= 0.0 {
+    let pill_bg = if dark {
+        egui::Color32::from_rgba_unmultiplied(20, 26, 36, 220)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(250, 252, 255, 228)
+    };
+    let elbow_r = (base_r + 68.0).min((rect.width() * 0.5 - 92.0).max(base_r + 22.0));
+    let placements = layout_circular_cut_labels(
+        &grouped_cuts,
+        n,
+        rot_rad as f64,
+        center.x as f64,
+        center.y as f64,
+        base_r as f64,
+        elbow_r as f64,
+        14.5,
+        (rect.top() + 18.0) as f64,
+        (rect.bottom() - 18.0) as f64,
+    );
+    let font_id = egui::FontId::monospace(9.8);
+    for pl in &placements {
+        let p_anchor = egui::pos2(pl.anchor_x as f32, pl.anchor_y as f32);
+        let p_elbow = egui::pos2(pl.elbow_x as f32, pl.elbow_y as f32);
+        let max_lx = rect.right() - 68.0;
+        let min_lx = rect.left() + 68.0;
+        let lx = (pl.label_x as f32).clamp(min_lx, max_lx);
+        let ly = (pl.label_y as f32).clamp(rect.top() + 12.0, rect.bottom() - 12.0);
+        let p_tip = egui::pos2(lx, ly);
+
+        painter.add(egui::Shape::line(
+            vec![p_anchor, p_elbow, p_tip],
+            egui::Stroke::new(0.95_f32, cut_line_col),
+        ));
+        painter.circle_filled(p_anchor, 2.0, cut_line_col);
+
+        let align = if pl.on_right {
             egui::Align2::LEFT_CENTER
         } else {
             egui::Align2::RIGHT_CENTER
         };
-        painter.text(
-            p_out + egui::vec2(if dir.x >= 0.0 { 4.0 } else { -4.0 }, 0.0),
-            align,
-            full_lbl,
-            egui::FontId::monospace(9.8),
-            cut_txt_col,
-        );
+        let txt_pos = p_tip + egui::vec2(if pl.on_right { 4.0 } else { -4.0 }, 0.0);
+        let est_w = (pl.label.chars().count() as f32 * 5.9 + 6.0).min(160.0);
+        let pill_rect = if pl.on_right {
+            egui::Rect::from_min_size(
+                egui::pos2(txt_pos.x - 2.0, txt_pos.y - 6.5),
+                egui::vec2(est_w, 13.0),
+            )
+        } else {
+            egui::Rect::from_min_size(
+                egui::pos2(txt_pos.x - est_w + 2.0, txt_pos.y - 6.5),
+                egui::vec2(est_w, 13.0),
+            )
+        };
+        painter.rect_filled(pill_rect, egui::CornerRadius::same(3), pill_bg);
+        painter.text(txt_pos, align, &pl.label, font_id.clone(), cut_txt_col);
+
+        if let Some(hp) = hover_pos {
+            if pill_rect.expand(2.0).contains(hp) || p_anchor.distance(hp) <= 6.0 {
+                if let Some(site) = grouped_cuts.iter().find(|g| g.pos_0based == pl.pos_0based) {
+                    hovered_tip = Some(format!(
+                        "{} @ {} bp\n{}",
+                        site.enzyme_names.join(", "),
+                        site.pos_0based + 1,
+                        tr(zh, "Restriction cut site", "限制性内切酶切点")
+                    ));
+                }
+            }
+        }
     }
 
     // Central title & metadata badge
@@ -793,7 +884,7 @@ fn draw_linear_map(
     let pad_x = 34.0_f32;
     let track_left = rect.left() + pad_x;
     let track_w = (rect.width() - pad_x * 2.0).max(100.0);
-    let backbone_y = rect.top() + rect.height() * 0.45;
+    let backbone_y = rect.top() + (rect.height() * 0.50).clamp(150.0, rect.height() - 150.0);
 
     let vis_span = (1.0 / state.zoom.max(1.0)).clamp(0.05, 1.0);
     let vis_start = state.linear_pan_frac.clamp(0.0, (1.0 - vis_span).max(0.0));
@@ -846,28 +937,77 @@ fn draw_linear_map(
         }
     }
 
-    // Restriction cut callouts above backbone
-    let cuts = collect_filtered_cuts(state);
-    for (i, (pos0, _name, lbl)) in cuts.iter().take(60).enumerate() {
-        let x = bp_to_x(*pos0 as f32);
-        if x < track_left || x > track_left + track_w {
-            continue;
-        }
-        let lane_y = backbone_y - 26.0 - ((i % 4) as f32) * 20.0;
-        painter.line_segment(
-            [egui::pos2(x, backbone_y), egui::pos2(x, lane_y + 6.0)],
-            egui::Stroke::new(0.9_f32, egui::Color32::from_rgb(130, 150, 175)),
-        );
-        painter.text(
-            egui::pos2(x, lane_y),
-            egui::Align2::CENTER_CENTER,
-            lbl,
-            egui::FontId::monospace(9.5),
-            if dark {
-                egui::Color32::from_rgb(205, 224, 248)
+    // Collision-free restriction cut callouts above backbone
+    let grouped_cuts = collect_grouped_cuts(state);
+    let visible_items: Vec<(usize, f64, String)> = grouped_cuts
+        .iter()
+        .filter_map(|g| {
+            let x = bp_to_x(g.pos_0based as f32);
+            if x >= track_left && x <= track_left + track_w {
+                Some((g.pos_0based, x as f64, g.label.clone()))
             } else {
-                egui::Color32::from_rgb(15, 23, 42)
-            },
+                None
+            }
+        })
+        .collect();
+    let placements = layout_linear_cut_labels(
+        &visible_items,
+        6.1,
+        14.0,
+        (rect.left() + 8.0) as f64,
+        (rect.right() - 8.0) as f64,
+        10,
+    );
+    let max_lane = placements.iter().map(|p| p.lane).max().unwrap_or(0);
+    let avail_above = (backbone_y - rect.top() - 44.0).max(52.0);
+    let lane_step = (avail_above / (max_lane + 1) as f32).clamp(13.5, 19.0);
+    let cut_line_col = if dark {
+        egui::Color32::from_rgb(120, 144, 174)
+    } else {
+        egui::Color32::from_rgb(136, 154, 178)
+    };
+    let cut_txt_col = if dark {
+        egui::Color32::from_rgb(208, 226, 250)
+    } else {
+        egui::Color32::from_rgb(15, 23, 42)
+    };
+    let pill_bg = if dark {
+        egui::Color32::from_rgba_unmultiplied(20, 26, 36, 224)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(250, 252, 255, 232)
+    };
+    for pl in &placements {
+        let cut_x = pl.cut_x as f32;
+        let lbl_x = pl.label_x as f32;
+        let lane_y = (backbone_y - 20.0 - (pl.lane as f32) * lane_step).max(rect.top() + 34.0);
+        if (lbl_x - cut_x).abs() > 1.5 {
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(cut_x, backbone_y),
+                    egui::pos2(cut_x, lane_y + 6.5),
+                    egui::pos2(lbl_x, lane_y + 6.5),
+                ],
+                egui::Stroke::new(0.9_f32, cut_line_col),
+            ));
+        } else {
+            painter.line_segment(
+                [egui::pos2(cut_x, backbone_y), egui::pos2(cut_x, lane_y + 6.5)],
+                egui::Stroke::new(0.9_f32, cut_line_col),
+            );
+        }
+        painter.circle_filled(egui::pos2(cut_x, backbone_y), 2.0, cut_line_col);
+        let est_w = pl.label.chars().count() as f32 * 5.9 + 6.0;
+        let pill_rect = egui::Rect::from_center_size(
+            egui::pos2(lbl_x, lane_y),
+            egui::vec2(est_w, 12.5),
+        );
+        painter.rect_filled(pill_rect, egui::CornerRadius::same(3), pill_bg);
+        painter.text(
+            egui::pos2(lbl_x, lane_y),
+            egui::Align2::CENTER_CENTER,
+            &pl.label,
+            egui::FontId::monospace(9.5),
+            cut_txt_col,
         );
     }
 
@@ -956,6 +1096,154 @@ fn draw_plasmid_inspector(
     zh: bool,
     actions: &mut Vec<PlasmidUiAction>,
 ) {
+    // 0. Custom Restriction Enzyme Display Selector
+    let header_title = format!(
+        "✂ {} ({})",
+        tr(zh, "Custom Restriction Enzymes", "自定义内切酶显示选择"),
+        state.custom_enzymes.len()
+    );
+    let arrow = if state.show_enzyme_picker { "▾" } else { "▸" };
+    if ui
+        .selectable_label(
+            state.show_enzyme_picker,
+            egui::RichText::new(format!("{} {}", arrow, header_title)).strong(),
+        )
+        .clicked()
+    {
+        state.show_enzyme_picker = !state.show_enzyme_picker;
+    }
+    if state.show_enzyme_picker {
+        egui::Frame::new()
+            .fill(if dark {
+                egui::Color32::from_rgb(24, 30, 40)
+            } else {
+                egui::Color32::from_rgb(246, 249, 253)
+            })
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(tr(zh, "Filter:", "搜索:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.enzyme_search)
+                            .hint_text(tr(
+                                zh,
+                                "EcoRI, BamHI, GAATTC...",
+                                "酶名或识别序列如 EcoRI / GAATTC",
+                            ))
+                            .desired_width((ui.available_width() - 48.0).max(110.0)),
+                    );
+                    if !state.enzyme_search.is_empty() && ui.small_button("✖").clicked() {
+                        state.enzyme_search.clear();
+                    }
+                });
+
+                // Collect cutting enzymes sorted by cut count (1x first) then name
+                let mut cutters: Vec<(String, String, usize, usize)> = state
+                    .cached_cuts
+                    .as_ref()
+                    .map(|res| {
+                        res.hits
+                            .iter()
+                            .filter(|h| !h.sites.is_empty())
+                            .map(|h| {
+                                (
+                                    h.enzyme.name.clone(),
+                                    h.enzyme.recognition_seq.clone(),
+                                    h.sites.len(),
+                                    h.sites[0].pos_0based + 1,
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                cutters.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button(tr(zh, "⭐ Common 6bp", "⭐ 常用6碱基"))
+                        .clicked()
+                    {
+                        state.custom_enzymes.clear();
+                        for (name, _, _, _) in &cutters {
+                            if COMMON_CLONING_ENZYMES
+                                .iter()
+                                .any(|&c| c.eq_ignore_ascii_case(name))
+                            {
+                                state.custom_enzymes.insert(name.clone());
+                            }
+                        }
+                        state.enzyme_filter = EnzymeDisplayFilter::CustomSelected;
+                    }
+                    if ui.small_button(tr(zh, "1x Unique", "全部单切点")).clicked() {
+                        state.custom_enzymes.clear();
+                        for (name, _, cnt, _) in &cutters {
+                            if *cnt == 1 {
+                                state.custom_enzymes.insert(name.clone());
+                            }
+                        }
+                        state.enzyme_filter = EnzymeDisplayFilter::CustomSelected;
+                    }
+                    if ui.small_button(tr(zh, "All Cutters", "全选切点")).clicked() {
+                        state.custom_enzymes =
+                            cutters.iter().map(|(n, _, _, _)| n.clone()).collect();
+                        state.enzyme_filter = EnzymeDisplayFilter::CustomSelected;
+                    }
+                    if ui.small_button(tr(zh, "Clear", "清空")).clicked() {
+                        state.custom_enzymes.clear();
+                        state.enzyme_filter = EnzymeDisplayFilter::CustomSelected;
+                    }
+                });
+
+                let q = state.enzyme_search.trim().to_ascii_lowercase();
+                let filtered: Vec<&(String, String, usize, usize)> = cutters
+                    .iter()
+                    .filter(|(name, seq, _, _)| {
+                        q.is_empty()
+                            || name.to_ascii_lowercase().contains(&q)
+                            || seq.to_ascii_lowercase().contains(&q)
+                    })
+                    .collect();
+
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: {} | {}: {}",
+                        tr(zh, "Matching cutters", "匹配有切点酶"),
+                        filtered.len(),
+                        tr(zh, "Selected", "已勾选"),
+                        state.custom_enzymes.len()
+                    ))
+                    .small()
+                    .color(egui::Color32::GRAY),
+                );
+
+                egui::ScrollArea::vertical()
+                    .id_salt("plasmid_enzyme_chk_scroll")
+                    .max_height(165.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (name, seq, cnt, first_bp) in filtered {
+                            let mut checked = state.custom_enzymes.contains(name);
+                            let lbl = if *cnt == 1 {
+                                format!("{} (1x · {} · {} bp)", name, seq, first_bp)
+                            } else {
+                                format!("{} ({}x · {})", name, cnt, seq)
+                            };
+                            if ui.checkbox(&mut checked, lbl).changed() {
+                                if checked {
+                                    state.custom_enzymes.insert(name.clone());
+                                } else {
+                                    state.custom_enzymes.remove(name);
+                                }
+                                state.enzyme_filter = EnzymeDisplayFilter::CustomSelected;
+                            }
+                        }
+                    });
+            });
+    }
+
+    ui.separator();
+
     // 1. Auto-Annotation Configuration Card
     egui::CollapsingHeader::new(
         egui::RichText::new(tr(zh, "✨ Auto-Annotation Settings", "✨ 自动特征注释配置")).strong(),
@@ -1196,16 +1484,20 @@ fn execute_plasmid_action(app: &mut PrimerManApp, action: PlasmidUiAction, zh: b
             }
         }
         PlasmidUiAction::ExportSvg => {
-            let max_cuts = match app.plasmid_map.enzyme_filter {
-                EnzymeDisplayFilter::UniqueOnly => 1,
-                EnzymeDisplayFilter::MaxTwoCuts => 2,
-                _ => 0,
+            let empty_set: HashSet<String> = HashSet::new();
+            let (max_cuts, allowed_opt) = match app.plasmid_map.enzyme_filter {
+                EnzymeDisplayFilter::UniqueOnly => (1, None),
+                EnzymeDisplayFilter::MaxTwoCuts => (2, None),
+                EnzymeDisplayFilter::CustomSelected => (0, Some(&app.plasmid_map.custom_enzymes)),
+                EnzymeDisplayFilter::SelectedAll => (0, None),
+                EnzymeDisplayFilter::None => (0, Some(&empty_set)),
             };
             let force_linear = app.plasmid_map.view_mode == MapViewMode::Linear;
-            let svg = export_plasmid_svg(
+            let svg = export_plasmid_svg_filtered(
                 &app.plasmid_map.doc,
                 app.plasmid_map.cached_cuts.as_ref(),
                 max_cuts,
+                allowed_opt,
                 force_linear,
             );
             if let Some(path) = rfd::FileDialog::new()

@@ -1820,11 +1820,7 @@ pub fn design_many(
 
 pub fn meta(cfg: &Config, thermo: &ThermoCalc, profile: Option<&GenomeProfile>) -> MetaInfo {
     let backend = thermo.backend();
-    let warn = if backend.model_name() != "primer3" {
-        "当前使用的是纯 Rust 热力学模型（thermo.rs）：Tm/二级结构为近似口径，选点结果与 primer3 版本可能不同。".to_string()
-    } else {
-        String::new()
-    };
+    let warn = String::new();
     let (genome_name, genome_id) = match profile {
         Some(p) => {
             if let Some(ref st) = p.stats {
