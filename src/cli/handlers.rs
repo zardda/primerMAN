@@ -1520,12 +1520,39 @@ pub fn handle_whiteboard_link(args: &Value) -> Result<Value, CliError> {
             None,
         ));
     }
+    let prefs = build_prefs(args);
+    let from_kind = doc.card_by_id(&from_id).map(|c| c.kind);
+    let to_kind = doc.card_by_id(&to_id).map(|c| c.kind);
+    let seq_id_opt = match (from_kind, to_kind) {
+        (Some(CardKind::Sequence), Some(CardKind::Primer)) => Some(from_id.clone()),
+        (Some(CardKind::Primer), Some(CardKind::Sequence)) => Some(to_id.clone()),
+        _ => None,
+    };
+    let auto_pcr_summary = seq_id_opt.and_then(|sid| {
+        doc.sync_pcr_summary_for_sequence(&sid, &prefs).map(|s| {
+            json!({
+                "seq_card_id": s.seq_card_id,
+                "primer_a_id": s.primer_a_id,
+                "primer_b_id": s.primer_b_id,
+                "summary_card_id": s.summary_card_id,
+                "product_len_bp": s.product_len,
+                "ta_recommended_c": round2(s.ta_recommended_c),
+                "tm_a_c": round2(s.tm_a_c),
+                "tm_b_c": round2(s.tm_b_c),
+            })
+        })
+    });
     doc.save_to_file(path).map_err(CliError::io)?;
-    Ok(json!({
+    let mut payload = json!({
         "file": file,
         "edge": { "from": from_id, "to": to_id, "label": label.trim() },
+        "card_count": doc.cards.len(),
         "edge_count": doc.edges.len(),
-    }))
+    });
+    if let Some(sum) = auto_pcr_summary {
+        payload["auto_pcr_summary"] = sum;
+    }
+    Ok(payload)
 }
 
 pub fn handle_whiteboard_unlink(args: &Value) -> Result<Value, CliError> {
@@ -2949,6 +2976,846 @@ pub fn handle_clone_gateway(args: &Value) -> Result<Value, CliError> {
             Some("Use mode: design_primers, bp, or lr."),
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Knockout, Point Mutation, Dual-Site Insert, Search, Genome & Trace CLI
+// ---------------------------------------------------------------------------
+
+fn resolve_ko_dataset_and_cfg(
+    args: &Value,
+) -> Result<(crate::ko::config::Config, crate::ko::genome::GenomeDataset, crate::ko::thermo::ThermoCalc), CliError> {
+    let app_dir = crate::ko::discover_app_dir();
+    let cfg = crate::ko::config::Config::load_from_dir(&app_dir).unwrap_or_default();
+    let fa = arg_str(args, "genome_fa")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_dir.join("data").join("genome.fa.gz"));
+    let ann = arg_str(args, "genome_ann")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_dir.join("data").join("ann.gff3.gz"));
+    if !fa.exists() {
+        return Err(CliError::not_found(
+            format!("Genome FASTA not found: '{}'", fa.display()),
+            Some("Pass --genome-fa <path> or run from an installation with data/genome.fa.gz."),
+        ));
+    }
+    if !ann.exists() {
+        return Err(CliError::not_found(
+            format!("Genome annotation not found: '{}'", ann.display()),
+            Some("Pass --genome-ann <path> or run from an installation with data/ann.gff3.gz."),
+        ));
+    }
+    let backend = match arg_str(args, "backend")
+        .unwrap_or_else(|| "primerman".to_string())
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "santalucia" | "sl" => crate::ko::thermo::ThermoBackend::SantaLucia,
+        _ => crate::ko::thermo::ThermoBackend::PrimerMan,
+    };
+    let thermo = crate::ko::thermo::ThermoCalc::new(backend);
+    let ds = crate::ko::genome::GenomeDataset::load(&fa, &ann)
+        .map_err(|e| CliError::io(format!("Failed to load genome dataset: {}", e)))?;
+    Ok((cfg, ds, thermo))
+}
+
+pub fn handle_ko_design(args: &Value) -> Result<Value, CliError> {
+    let gene_raw = req_str(args, "gene")?;
+    let marker = arg_str(args, "marker").unwrap_or_else(|| "HTK".to_string());
+    let ignore_vec = parse_string_list_arg(args, "ignore_tx");
+    let ignore_set: std::collections::HashSet<String> = ignore_vec.into_iter().collect();
+    let (cfg, ds, thermo) = resolve_ko_dataset_and_cfg(args)?;
+
+    let gid = ds.resolve(&gene_raw).ok_or_else(|| {
+        CliError::not_found(
+            format!("Gene '{}' not found in annotation.", gene_raw),
+            None,
+        )
+    })?;
+    let g = &ds.genes[&gid];
+    let outcome = match crate::ko::engine::design_gene(&ds, g, &cfg, &thermo, &gid, Some(&marker), &ignore_set) {
+        Ok(r) => crate::ko::engine::DesignOutcome::Ok(r),
+        Err(e) => crate::ko::engine::DesignOutcome::Failed(crate::ko::engine::FailedDesign {
+            gene: gid.clone(),
+            miss: false,
+            error: e.message,
+            seqid: g.seqid.clone(),
+            start: g.start,
+            end: g.end,
+            strand: g.strand.to_string(),
+            gene_len: g.end - g.start + 1,
+            marker: marker.clone(),
+            neighbors: Vec::new(),
+            poly_info: None,
+            lnc_info: None,
+            ignored_tx: Vec::new(),
+            unknown_ignore: Vec::new(),
+            fail_info: Some(e.info),
+        }),
+    };
+
+    let csv_out = arg_str(args, "csv_out");
+    if let Some(ref p) = csv_out {
+        let bytes = crate::ko::export::export_ko_csv(std::slice::from_ref(&outcome))
+            .map_err(|e| CliError::runtime(e.to_string()))?;
+        std::fs::write(p, bytes).map_err(|e| CliError::io(e.to_string()))?;
+    }
+    let xlsx_out = arg_str(args, "xlsx_out");
+    if let Some(ref p) = xlsx_out {
+        let meta = crate::ko::engine::meta(&cfg, &thermo, None);
+        let bytes = crate::ko::export::export_ko_xlsx(std::slice::from_ref(&outcome), &meta)
+            .map_err(|e| CliError::runtime(e.to_string()))?;
+        std::fs::write(p, bytes).map_err(|e| CliError::io(e.to_string()))?;
+    }
+    let svg_out = arg_str(args, "svg_out");
+    if let Some(ref p) = svg_out {
+        let svg = crate::ko::schematic::build_outcome_svg(&outcome);
+        std::fs::write(p, svg).map_err(|e| CliError::io(e.to_string()))?;
+    }
+
+    match outcome {
+        crate::ko::engine::DesignOutcome::Ok(r) => {
+            let mut primers_json = serde_json::Map::new();
+            for key in crate::ko::engine::PRIMER_ORDER {
+                if let Some(p) = r.primers.get(key) {
+                    primers_json.insert(
+                        key.to_string(),
+                        json!({
+                            "name": format!("{}_{}", r.gene, key),
+                            "seq_full": p.full_seq(),
+                            "seq_specific": p.seq,
+                            "tail": p.tail,
+                            "len": p.full_seq().len(),
+                            "strand": if p.forward { "+" } else { "-" },
+                            "g_start": p.g_start,
+                            "g_end": p.g_end,
+                            "tm_c": round2(p.tm),
+                            "gc_percent": round2(p.gc),
+                            "hairpin_dg": round2(p.hp),
+                            "homodimer_dg": round2(p.hd),
+                            "candidate_count": r.candidates.get(key).map(|v| v.len()).unwrap_or(0),
+                        }),
+                    );
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "gene": r.gene,
+                "seqid": r.seqid,
+                "start": r.start,
+                "end": r.end,
+                "strand": r.strand,
+                "marker": r.marker,
+                "amplicon_lengths": {
+                    "p1_len": r.p1_len,
+                    "p2_len": r.p2_len,
+                    "p56_len": r.p56_len,
+                    "p78_len": r.p78_len,
+                    "wt_len": r.wt_len,
+                    "ko_len": r.ko_len,
+                },
+                "primers": primers_json,
+                "warnings": r.warnings,
+                "csv_out": csv_out,
+                "xlsx_out": xlsx_out,
+                "svg_out": svg_out,
+            }))
+        }
+        crate::ko::engine::DesignOutcome::Failed(f) => Err(CliError::runtime(format!(
+            "KO primer design failed for {}: {}",
+            f.gene, f.error
+        ))),
+    }
+}
+
+pub fn handle_mut_design(args: &Value) -> Result<Value, CliError> {
+    let muts_raw = req_str(args, "muts")?;
+    let cds_inline = arg_str(args, "cds");
+    let cds_file = arg_str(args, "cds_file");
+    let tx_opt = arg_str(args, "tx");
+
+    let res = if cds_inline.is_some() || cds_file.is_some() {
+        let raw = if let Some(c) = cds_inline {
+            c
+        } else {
+            let p = cds_file.unwrap();
+            std::fs::read_to_string(&p)
+                .map_err(|e| CliError::io(format!("Failed to read '{}': {}", p, e)))?
+        };
+        let backend = match arg_str(args, "backend")
+            .unwrap_or_else(|| "primerman".to_string())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "santalucia" | "sl" => crate::ko::thermo::ThermoBackend::SantaLucia,
+            _ => crate::ko::thermo::ThermoBackend::PrimerMan,
+        };
+        let thermo = crate::ko::thermo::ThermoCalc::new(backend);
+        let name = arg_str(args, "name").unwrap_or_else(|| "CustomCDS".to_string());
+        let tx = tx_opt.unwrap_or_else(|| format!("{}_CDS", name));
+        crate::ko::mut_primer::design_mutations_from_cds(&name, &tx, &raw, &muts_raw, &thermo)
+            .map_err(|e| CliError::runtime(e.to_string()))?
+    } else {
+        let gene = req_str(args, "gene")?;
+        let (cfg, ds, thermo) = resolve_ko_dataset_and_cfg(args)?;
+        crate::ko::mut_primer::design_mutations(
+            &ds,
+            &cfg,
+            &thermo,
+            &gene,
+            &muts_raw,
+            tx_opt.as_deref(),
+            None,
+        )
+        .map_err(|e| CliError::runtime(e.to_string()))?
+    };
+
+    let csv_out = arg_str(args, "csv_out");
+    if let Some(ref p) = csv_out {
+        let bytes = crate::ko::export::export_mut_csv(&res)
+            .map_err(|e| CliError::runtime(e.to_string()))?;
+        std::fs::write(p, bytes).map_err(|e| CliError::io(e.to_string()))?;
+    }
+    let xlsx_out = arg_str(args, "xlsx_out");
+    if let Some(ref p) = xlsx_out {
+        let bytes = crate::ko::export::export_mut_xlsx(&res)
+            .map_err(|e| CliError::runtime(e.to_string()))?;
+        std::fs::write(p, bytes).map_err(|e| CliError::io(e.to_string()))?;
+    }
+
+    let items_json: Vec<Value> = res
+        .items
+        .iter()
+        .map(|it| {
+            json!({
+                "idx": it.idx,
+                "mut_tag": it.mut_tag,
+                "pos": it.pos,
+                "wt": it.wt,
+                "mut_base": it.mut_base,
+                "aa": it.aa,
+                "splice_dist": it.splice_dist,
+                "name_f": it.name_f,
+                "name_r": it.name_r,
+                "pair": it.pair,
+                "candidate_count": it.candidates.len(),
+                "left_len": it.left_len,
+                "right_len": it.right_len,
+                "full_len": it.full_len,
+                "ta_left": it.ta_left,
+                "ta_right": it.ta_right,
+                "notes": it.notes,
+                "seq_comparison": it.seq_comparison,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "gene": res.gene,
+        "tx": res.tx,
+        "chrom": res.chrom,
+        "strand": res.strand,
+        "cds_len": res.cds_len,
+        "wt_protein": res.wt_protein,
+        "mut_protein_all": res.mut_protein_all,
+        "global_notes": res.global_notes,
+        "items": items_json,
+        "csv_out": csv_out,
+        "xlsx_out": xlsx_out,
+    }))
+}
+
+pub fn handle_mut_preview_cds(args: &Value) -> Result<Value, CliError> {
+    let gene = req_str(args, "gene")?;
+    let tx_opt = arg_str(args, "tx");
+    let (_, ds, _) = resolve_ko_dataset_and_cfg(args)?;
+    let (prev, tx_list) =
+        crate::ko::mut_primer::load_transcript_cds_preview(&ds, &gene, tx_opt.as_deref())
+            .map_err(|e| CliError::not_found(e.to_string(), None))?;
+
+    let mut payload = json!({
+        "gene": prev.gene,
+        "tx": prev.tx,
+        "chrom": prev.chrom,
+        "strand": prev.strand,
+        "cds_len": prev.cds_seq.len(),
+        "protein_len": prev.protein_1letter.chars().count(),
+        "wt_protein": prev.protein_1letter,
+        "cds_seq": prev.cds_seq,
+        "tx_list": tx_list,
+    });
+
+    if let Some(codon_pos_v) = args.get("codon_pos").and_then(|v| v.as_u64()) {
+        let codon_pos = codon_pos_v as usize;
+        let bytes = prev.cds_seq.as_bytes();
+        let total = bytes.len() / 3;
+        if codon_pos < 1 || codon_pos > total {
+            return Err(CliError::invalid_arg(
+                format!("codon_pos {} out of range (1..={})", codon_pos, total),
+                None,
+            ));
+        }
+        let s = (codon_pos - 1) * 3;
+        let wt_c = String::from_utf8_lossy(&bytes[s..s + 3]).to_ascii_uppercase();
+        let wt_a1 = crate::ko::mut_primer::codon_aa1(&wt_c);
+        let wt_a3 = crate::ko::mut_primer::codon_aa3(&wt_c);
+        let mut info = json!({
+            "codon_pos": codon_pos,
+            "wt_codon": wt_c,
+            "wt_aa1": wt_a1.to_string(),
+            "wt_aa3": wt_a3,
+            "wt_property": crate::ko::mut_primer::aa_property_zh(wt_a1),
+        });
+        if let Some(tgt_raw) = arg_str(args, "target_aa") {
+            let tgt_a1 = crate::ko::mut_primer::aa_token_to_aa1(&tgt_raw).ok_or_else(|| {
+                CliError::invalid_arg(format!("Unknown target amino acid '{}'", tgt_raw), None)
+            })?;
+            let syn = crate::ko::mut_primer::codons_for_aa1(tgt_a1);
+            let best = crate::ko::mut_primer::choose_best_codon_for_aa(&wt_c, tgt_a1);
+            info["target_aa1"] = json!(tgt_a1.to_string());
+            info["target_aa3"] = json!(crate::ko::mut_primer::aa_info_by_1(tgt_a1).map(|x| x.1).unwrap_or("?"));
+            info["best_codon"] = json!(best.map(|(c, _)| c));
+            info["base_changes"] = json!(best.map(|(_, d)| d));
+            info["synonymous_codons"] = json!(syn);
+        }
+        payload["codon_info"] = info;
+    }
+
+    Ok(payload)
+}
+
+fn find_first_enzyme_cut0(doc: &PlasmidDoc, enzyme_name: &str) -> Result<usize, CliError> {
+    let enz = select_enzymes_by_names(&[enzyme_name.to_string()])?;
+    let res = analyze_restriction_sites(&doc.sequence, 1, &enz);
+    res.hits
+        .first()
+        .and_then(|h| h.sites.first())
+        .map(|s| s.pos_0based)
+        .ok_or_else(|| {
+            CliError::not_found(
+                format!("Enzyme '{}' has no cut site on '{}'.", enzyme_name, doc.name),
+                None,
+            )
+        })
+}
+
+pub fn handle_plasmid_dual_insert(args: &Value) -> Result<Value, CliError> {
+    let (vec_doc, _) = load_plasmid_arg(args, "file", "seq", "Vector", true)?;
+    let s1_name = arg_str(args, "site1_enzyme").unwrap_or_else(|| "Site1".to_string());
+    let s2_name = arg_str(args, "site2_enzyme").unwrap_or_else(|| "Site2".to_string());
+    let s1_cut0 = if let Some(p1) = args.get("site1_pos").and_then(|v| v.as_u64()) {
+        (p1 as usize).saturating_sub(1)
+    } else if let Some(nm) = arg_str(args, "site1_enzyme") {
+        find_first_enzyme_cut0(&vec_doc, &nm)?
+    } else {
+        return Err(CliError::invalid_arg(
+            "Provide --site1-enzyme or --site1-pos.",
+            None,
+        ));
+    };
+    let s2_cut0 = if let Some(p2) = args.get("site2_pos").and_then(|v| v.as_u64()) {
+        (p2 as usize).saturating_sub(1)
+    } else if let Some(nm) = arg_str(args, "site2_enzyme") {
+        find_first_enzyme_cut0(&vec_doc, &nm)?
+    } else {
+        return Err(CliError::invalid_arg(
+            "Provide --site2-enzyme or --site2-pos.",
+            None,
+        ));
+    };
+
+    let insert_raw = if let Some(s) = arg_str(args, "insert_seq") {
+        s
+    } else if let Some(fp) = arg_str(args, "insert_file") {
+        let p = Path::new(&fp);
+        load_plasmid_from_file(p)
+            .map(|d| d.sequence)
+            .or_else(|_| std::fs::read_to_string(p).map_err(|e| e.to_string()))
+            .map_err(CliError::io)?
+    } else {
+        return Err(CliError::invalid_arg(
+            "Provide --insert-seq or --insert-file.",
+            None,
+        ));
+    };
+
+    let insert_name = arg_str(args, "insert_name").unwrap_or_else(|| "Insert_GOI".to_string());
+    let replace_shorter = arg_bool(args, "replace_shorter", true);
+    let insert_revcomp = arg_bool(args, "insert_revcomp", false);
+    let arm_len = arg_usize(args, "homology_arm_bp", 20);
+    let target_tm = arg_f64(args, "target_tm_c", 60.0);
+    let prefs = build_prefs(args);
+
+    let res = crate::bio::cloning::insert_between_restriction_sites(
+        &vec_doc,
+        &s1_name,
+        s1_cut0,
+        &s2_name,
+        s2_cut0,
+        replace_shorter,
+        &insert_name,
+        &insert_raw,
+        insert_revcomp,
+        crate::model::plasmid::FeatureKind::Cds,
+        arm_len,
+        target_tm,
+        &prefs,
+    )
+    .map_err(CliError::runtime)?;
+
+    let out_path = arg_str(args, "out");
+    if let Some(ref op) = out_path {
+        save_plasmid_to_file(&res.recombinant_plasmid, Path::new(op)).map_err(CliError::io)?;
+    }
+    let svg_out = arg_str(args, "svg_out");
+    if let Some(ref sp) = svg_out {
+        let all_en = load_embedded_enzymes();
+        let cuts = analyze_restriction_sites(&res.recombinant_plasmid.sequence, 1, &all_en);
+        let svg = export_plasmid_svg(&res.recombinant_plasmid, Some(&cuts), 1, false);
+        std::fs::write(sp, svg).map_err(|e| CliError::io(e.to_string()))?;
+    }
+
+    Ok(json!({
+        "recombinant_plasmid": plasmid_summary_json(&res.recombinant_plasmid),
+        "site1": { "enzyme": res.site1_enzyme, "pos_1based": res.site1_pos_1based },
+        "site2": { "enzyme": res.site2_enzyme, "pos_1based": res.site2_pos_1based },
+        "removed_vector_len": res.removed_vector_len,
+        "retained_backbone_len": res.retained_backbone_len,
+        "insert_len": res.insert_len,
+        "insert_start_1based": res.insert_start_1based,
+        "insert_end_1based": res.insert_end_1based,
+        "left_junction_seq": res.left_junction_seq,
+        "right_junction_seq": res.right_junction_seq,
+        "insert_pair": res.insert_pair,
+        "warnings": res.warnings,
+        "out": out_path,
+        "svg_out": svg_out,
+    }))
+}
+
+pub fn handle_plasmid_pull_to_whiteboard(args: &Value) -> Result<Value, CliError> {
+    let (doc, _) = load_plasmid_arg(args, "file", "seq", "Plasmid", true)?;
+    let wb_file = req_str(args, "whiteboard_file")?;
+    let revcomp = arg_bool(args, "revcomp", false);
+    let to_md_note = arg_bool(args, "to_md_note", false);
+
+    let (label, mut extracted, range_desc) = if let Some(fname) = arg_str(args, "feature_name") {
+        let feat = doc
+            .features
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&fname))
+            .ok_or_else(|| {
+                CliError::not_found(format!("Feature '{}' not found on '{}'.", fname, doc.name), None)
+            })?;
+        (
+            format!("{}_{}", doc.name, feat.name),
+            doc.extract_feature_seq(feat),
+            format!("{}..{}", feat.start_1based, feat.end_1based),
+        )
+    } else if let (Some(e1), Some(e2)) = (arg_str(args, "site1_enzyme"), arg_str(args, "site2_enzyme")) {
+        let c1 = find_first_enzyme_cut0(&doc, &e1)? + 1;
+        let c2 = find_first_enzyme_cut0(&doc, &e2)? + 1;
+        (
+            format!("{}_{}_{}", doc.name, e1, e2),
+            doc.slice_circular_1based(c1, c2),
+            format!("{}..{}", c1, c2),
+        )
+    } else if let (Some(s1), Some(e1)) = (
+        args.get("start").and_then(|v| v.as_u64()),
+        args.get("end").and_then(|v| v.as_u64()),
+    ) {
+        (
+            format!("{}_{}_{}", doc.name, s1, e1),
+            doc.slice_circular_1based(s1 as usize, e1 as usize),
+            format!("{}..{}", s1, e1),
+        )
+    } else {
+        return Err(CliError::invalid_arg(
+            "Provide --start/--end, --feature-name, or --site1-enzyme/--site2-enzyme.",
+            None,
+        ));
+    };
+
+    if revcomp {
+        extracted = reverse_complement(&extracted);
+    }
+    if extracted.is_empty() {
+        return Err(CliError::runtime("Extracted sequence is empty."));
+    }
+    let card_title = arg_str(args, "card_title").unwrap_or(label);
+    let note = format!(
+        "Pulled from {} ({} bp, GC {:.1}%{})",
+        doc.name,
+        range_desc,
+        gc_percent(&extracted),
+        if revcomp { ", revcomp" } else { "" }
+    );
+    let wb_path = Path::new(&wb_file);
+
+    if to_md_note {
+        let mut raw = if wb_path.exists() {
+            std::fs::read_to_string(wb_path).map_err(|e| CliError::io(e.to_string()))?
+        } else {
+            String::new()
+        };
+        raw.push_str(&format!("\n\n### {}\n\n{}\n\n```dna\n{}\n```\n", card_title, note, extracted));
+        std::fs::write(wb_path, raw).map_err(|e| CliError::io(e.to_string()))?;
+        return Ok(json!({
+            "whiteboard_file": wb_file,
+            "mode": "markdown_note",
+            "title": card_title,
+            "range": range_desc,
+            "length_bp": extracted.len(),
+            "gc_percent": round2(gc_percent(&extracted)),
+            "sequence": extracted,
+        }));
+    }
+
+    let mut wb_doc = if wb_path.exists() {
+        WhiteboardDoc::load_from_file(wb_path).map_err(CliError::io)?
+    } else {
+        WhiteboardDoc::empty(
+            wb_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Whiteboard"),
+        )
+    };
+    let y = wb_doc
+        .cards
+        .iter()
+        .map(|c| c.y + c.height)
+        .fold(40.0_f32, f32::max)
+        + if wb_doc.cards.is_empty() { 0.0 } else { 36.0 };
+    let cid = wb_doc.alloc_card_id();
+    let mut card = WhiteboardCard::new(cid.clone(), CardKind::Sequence, card_title.clone(), 40.0, y);
+    card.color_tag = CardColor::Green;
+    card.sequence = extracted.clone();
+    card.annotation = CardAnnotation {
+        purpose: note.clone(),
+        annealing_temp: String::new(),
+        mutation_note: String::new(),
+    };
+    card.body = note;
+    wb_doc.cards.push(card);
+    wb_doc.save_to_file(wb_path).map_err(CliError::io)?;
+
+    Ok(json!({
+        "whiteboard_file": wb_file,
+        "mode": "card_canvas",
+        "card_id": cid,
+        "title": card_title,
+        "range": range_desc,
+        "length_bp": extracted.len(),
+        "gc_percent": round2(gc_percent(&extracted)),
+        "sequence": extracted,
+    }))
+}
+
+pub fn handle_whiteboard_search(args: &Value) -> Result<Value, CliError> {
+    let file = req_str(args, "file")?;
+    let query = req_str(args, "query")?;
+    let max_mm = arg_usize(args, "max_mismatches", 0).min(5);
+    let search_rc = arg_bool(args, "search_rc", true);
+    let p = Path::new(&file);
+    if !p.exists() {
+        return Err(CliError::not_found(format!("File not found: '{}'", file), None));
+    }
+    let raw = std::fs::read_to_string(p).map_err(|e| CliError::io(e.to_string()))?;
+    if is_card_whiteboard_markdown(&raw) {
+        let doc = WhiteboardDoc::from_markdown(&raw);
+        let matches =
+            crate::model::whiteboard::search_whiteboard_cards(&doc, &query, max_mm, search_rc);
+        let total_hits: usize = matches.iter().map(|m| m.hits.len()).sum();
+        let list: Vec<Value> = matches
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "card_id": m.card_id,
+                    "card_title": m.card_title,
+                    "card_kind": m.card_kind.as_str(),
+                    "seq_len": m.seq_len,
+                    "hits": m.hits,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "file": file,
+            "mode": "card_canvas",
+            "query": sanitize_dna(&query),
+            "max_mismatches": max_mm,
+            "search_rc": search_rc,
+            "match_count": list.len(),
+            "total_hits": total_hits,
+            "matches": list,
+        }))
+    } else {
+        let matches =
+            crate::model::whiteboard::search_markdown_dna_blocks(&raw, &query, max_mm, search_rc);
+        let total_hits: usize = matches.iter().map(|m| m.hits.len()).sum();
+        let list: Vec<Value> = matches
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "block_idx": m.block_idx,
+                    "label": m.label,
+                    "seq_len": m.seq_len,
+                    "hits": m.hits,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "file": file,
+            "mode": "markdown_note",
+            "query": sanitize_dna(&query),
+            "max_mismatches": max_mm,
+            "search_rc": search_rc,
+            "match_count": list.len(),
+            "total_hits": total_hits,
+            "matches": list,
+        }))
+    }
+}
+
+pub fn handle_db_export_whiteboard(args: &Value) -> Result<Value, CliError> {
+    let file = req_str(args, "file")?;
+    let (store, db_path) = load_db_store(args)?;
+    let set_idx = if let Some(sname) = arg_str(args, "set") {
+        store
+            .sets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(&sname))
+            .ok_or_else(|| CliError::not_found(format!("DB set '{}' not found.", sname), None))?
+    } else {
+        store.active_idx.min(store.sets.len().saturating_sub(1))
+    };
+    let set = &store.sets[set_idx];
+    let filter_names = parse_string_list_arg(args, "names");
+
+    let wb_path = Path::new(&file);
+    let mut doc = if wb_path.exists() {
+        WhiteboardDoc::load_from_file(wb_path).map_err(CliError::io)?
+    } else {
+        WhiteboardDoc::empty(
+            wb_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Whiteboard"),
+        )
+    };
+
+    let base_y = doc
+        .cards
+        .iter()
+        .map(|c| c.y + c.height)
+        .fold(40.0_f32, f32::max)
+        + if doc.cards.is_empty() { 0.0 } else { 40.0 };
+    let tm_params = OligoTmParams::default();
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    let mut exported = Vec::new();
+
+    for p in &set.primers {
+        if !filter_names.is_empty()
+            && !filter_names.iter().any(|n| n.eq_ignore_ascii_case(&p.name))
+        {
+            continue;
+        }
+        let dup = doc.cards.iter().any(|c| {
+            c.kind == CardKind::Primer
+                && c.title.eq_ignore_ascii_case(&p.name)
+                && c.sequence.eq_ignore_ascii_case(&p.sequence)
+        });
+        if dup {
+            skipped += 1;
+            continue;
+        }
+        let col = added % 3;
+        let row = added / 3;
+        let id = doc.alloc_card_id();
+        let tm_r = calc_oligo_tm(&p.sequence, &tm_params);
+        let mut card = WhiteboardCard::new(
+            id.clone(),
+            CardKind::Primer,
+            p.name.clone(),
+            40.0 + col as f32 * 360.0,
+            base_y + row as f32 * 255.0,
+        );
+        card.strand = Some(p.strand);
+        card.color_tag = if p.strand == PrimerStrand::Sense {
+            CardColor::Blue
+        } else {
+            CardColor::Purple
+        };
+        card.sequence = p.sequence.clone();
+        card.annotation = CardAnnotation {
+            purpose: if p.notes.trim().is_empty() {
+                format!("From DB: {}", set.name)
+            } else {
+                p.notes.clone()
+            },
+            annealing_temp: format!("{:.1} °C", tm_r.thermo_tm),
+            mutation_note: String::new(),
+        };
+        card.body = format!(
+            "DB: {} | {} nt | GC {:.1}% | Tm {:.1}°C",
+            set.name,
+            p.sequence.len(),
+            tm_r.gc_pct,
+            tm_r.thermo_tm
+        );
+        exported.push(json!({ "card_id": id, "name": p.name }));
+        doc.cards.push(card);
+        added += 1;
+    }
+
+    doc.save_to_file(wb_path).map_err(CliError::io)?;
+    Ok(json!({
+        "file": file,
+        "db_file": db_path.display().to_string(),
+        "set": set.name,
+        "added": added,
+        "skipped": skipped,
+        "exported": exported,
+    }))
+}
+
+pub fn handle_genome_extract(args: &Value) -> Result<Value, CliError> {
+    let app_dir = crate::ko::discover_app_dir();
+    let fa = arg_str(args, "fasta")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_dir.join("data").join("genome.fa.gz"));
+    let ann = arg_str(args, "ann")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_dir.join("data").join("ann.gff3.gz"));
+    let flank_up = arg_usize(args, "flank_up", 0) as i64;
+    let flank_down = arg_usize(args, "flank_down", 0) as i64;
+    let revcomp = arg_bool(args, "revcomp", false);
+
+    if !fa.exists() {
+        return Err(CliError::not_found(format!("FASTA not found: '{}'", fa.display()), None));
+    }
+    let ds = if ann.exists() {
+        crate::ko::genome::GenomeDataset::load(&fa, &ann)
+            .map_err(|e| CliError::io(e.to_string()))?
+    } else {
+        return Err(CliError::not_found(
+            format!("Annotation file not found: '{}'", ann.display()),
+            Some("Provide --ann <path.gff3/.gtf>."),
+        ));
+    };
+
+    let (chrom, raw_start, raw_end, resolved_gene) = if let Some(g_raw) = arg_str(args, "gene") {
+        let gid = ds
+            .resolve(&g_raw)
+            .ok_or_else(|| CliError::not_found(format!("Gene '{}' not found.", g_raw), None))?;
+        let g = &ds.genes[&gid];
+        (g.seqid.clone(), g.start, g.end, Some(gid))
+    } else {
+        let ch = req_str(args, "chrom")?;
+        let s = args
+            .get("start")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| CliError::invalid_arg("Provide --start (1-based).", None))?;
+        let e = args
+            .get("end")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| CliError::invalid_arg("Provide --end (1-based).", None))?;
+        (ch, s, e, None)
+    };
+
+    let bytes = ds.seqs.get(&chrom).ok_or_else(|| {
+        CliError::not_found(format!("Chromosome '{}' not found in FASTA.", chrom), None)
+    })?;
+    let total = bytes.len() as i64;
+    let s1 = (raw_start.min(raw_end) - flank_up).clamp(1, total);
+    let e1 = (raw_start.max(raw_end) + flank_down).clamp(s1, total);
+    let mut seq = String::from_utf8_lossy(&bytes[(s1 - 1) as usize..e1 as usize]).to_ascii_uppercase();
+    if revcomp {
+        seq = reverse_complement(&seq);
+    }
+
+    Ok(json!({
+        "chrom": chrom,
+        "gene": resolved_gene,
+        "start_1based": s1,
+        "end_1based": e1,
+        "revcomp": revcomp,
+        "length_bp": seq.len(),
+        "gc_percent": round2(gc_percent(&seq)),
+        "sequence": seq,
+    }))
+}
+
+pub fn handle_trace_align(args: &Value) -> Result<Value, CliError> {
+    let ab1_file = req_str(args, "ab1_file")?;
+    let het_ratio = arg_f64(args, "het_ratio", 0.35) as f32;
+    let frame = args.get("frame").and_then(|v| v.as_u64()).map(|n| n as usize);
+
+    let ref_seq = if let Some(s) = arg_str(args, "ref_seq") {
+        sanitize_dna(&s)
+    } else if let Some(rf) = arg_str(args, "ref_file") {
+        let p = Path::new(&rf);
+        load_plasmid_from_file(p)
+            .map(|d| d.sequence)
+            .or_else(|_| std::fs::read_to_string(p).map(|t| sanitize_dna(&t)).map_err(|e| e.to_string()))
+            .map_err(CliError::io)?
+    } else {
+        return Err(CliError::invalid_arg(
+            "Provide --ref-seq or --ref-file.",
+            None,
+        ));
+    };
+
+    let track = crate::genome_browser::parsers::load_ab1(Path::new(&ab1_file), 1)
+        .map_err(CliError::io)?;
+    let trace = match track.data {
+        crate::genome_browser::TrackData::Ab1(t) => t,
+        _ => return Err(CliError::runtime("Loaded file is not an AB1 chromatogram.")),
+    };
+
+    let tables = load_embedded_codon_tables();
+    let aln = crate::bio::trace_align::align_ab1_to_reference(
+        1,
+        &trace,
+        &ref_seq,
+        het_ratio,
+        frame,
+        &tables[0],
+    )
+    .map_err(CliError::runtime)?;
+
+    let diffs: Vec<Value> = aln
+        .diffs
+        .iter()
+        .map(|d| {
+            json!({
+                "kind": d.kind.code(),
+                "ref_pos_1": d.ref_pos_1,
+                "read_pos_1": d.read_pos_1,
+                "ref_base": d.ref_base,
+                "read_base": d.read_base,
+                "quality": d.quality,
+                "het_secondary": d.het_secondary.map(|(b, r)| json!({ "base": b.to_string(), "ratio": round2(r as f64) })),
+                "aa_change": d.aa_change,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "ab1_file": ab1_file,
+        "trace_name": aln.name,
+        "is_reverse": aln.is_reverse,
+        "ref_start_1based": aln.ref_start_1,
+        "ref_end_1based": aln.ref_end_1,
+        "aligned_len": aln.aligned_len,
+        "matches": aln.matches,
+        "identity_pct": round2(aln.identity_pct as f64),
+        "avg_quality": round2(aln.avg_quality as f64),
+        "diff_count": diffs.len(),
+        "het_peak_count": aln.het_peaks.len(),
+        "diffs": diffs,
+    }))
 }
 
 

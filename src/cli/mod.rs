@@ -441,21 +441,32 @@ pub fn dispatch_tool(tool_name: &str, args: &Value) -> CliEnvelope {
         "whiteboard_unlink" => handlers::handle_whiteboard_unlink(args),
         "whiteboard_layout" => handlers::handle_whiteboard_layout(args),
         "whiteboard_audit" => handlers::handle_whiteboard_audit(args),
+        "whiteboard_search" => handlers::handle_whiteboard_search(args),
         "db_list" => handlers::handle_db_list(args),
         "db_add" => handlers::handle_db_add(args),
         "db_remove" => handlers::handle_db_remove(args),
         "db_import_whiteboard" => handlers::handle_db_import_whiteboard(args),
+        "db_export_whiteboard" => handlers::handle_db_export_whiteboard(args),
         "md_inspect" => handlers::handle_md_inspect(args),
         "md_annotate" => handlers::handle_md_annotate(args),
         "md_insert_rc" => handlers::handle_md_insert_rc(args),
         "plasmid_inspect" => handlers::handle_plasmid_inspect(args),
         "plasmid_annotate" => handlers::handle_plasmid_annotate(args),
         "plasmid_convert" => handlers::handle_plasmid_convert(args),
+        "plasmid_dual_insert" => handlers::handle_plasmid_dual_insert(args),
+        "plasmid_pull_to_whiteboard" | "plasmid_pull_whiteboard" => {
+            handlers::handle_plasmid_pull_to_whiteboard(args)
+        }
         "clone_digest_gel" => handlers::handle_clone_digest_gel(args),
         "clone_ligate" => handlers::handle_clone_ligate(args),
         "clone_golden_gate" => handlers::handle_clone_golden_gate(args),
         "clone_gibson" => handlers::handle_clone_gibson(args),
         "clone_gateway" => handlers::handle_clone_gateway(args),
+        "ko_design" => handlers::handle_ko_design(args),
+        "mut_design" => handlers::handle_mut_design(args),
+        "mut_preview_cds" => handlers::handle_mut_preview_cds(args),
+        "genome_extract" => handlers::handle_genome_extract(args),
+        "trace_align" => handlers::handle_trace_align(args),
         _ => Err(CliError::invalid_arg(
             format!("Unknown command/tool '{}'", tool_name),
             Some("Run `primerman-cli schema` to list all available AI-callable commands."),
@@ -761,7 +772,19 @@ fn resolve_command_name(pos: &[String]) -> (String, Vec<String>) {
     if pos.len() >= 2
         && matches!(
             first.as_str(),
-            "seq" | "primer" | "oligo" | "scan" | "whiteboard" | "db" | "md" | "plasmid" | "clone"
+            "seq"
+                | "primer"
+                | "oligo"
+                | "scan"
+                | "whiteboard"
+                | "db"
+                | "md"
+                | "plasmid"
+                | "clone"
+                | "ko"
+                | "mut"
+                | "genome"
+                | "trace"
         )
     {
         let combined = format!("{}_{}", first, pos[1].replace('-', "_").to_ascii_lowercase());

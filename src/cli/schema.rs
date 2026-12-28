@@ -603,6 +603,181 @@ pub fn tool_catalog() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "ko_design",
+            "cli": "ko design",
+            "description": "Design Split-Marker gene knockout primers (1F-8R) using built-in FgBase PH-1 YL 1.0 or custom FASTA/GFF3 genome files, with optional CSV/XLSX/SVG export.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "gene": { "type": "string", "description": "Gene or transcript identifier (e.g. FG2G33560)." },
+                    "marker": { "type": "string", "default": "HTK", "description": "Selection marker cassette name (e.g. HTK, NEO, HPH)." },
+                    "backend": { "type": "string", "enum": ["primerman", "santalucia"], "default": "primerman", "description": "Thermodynamic engine backend." },
+                    "genome_fa": { "type": "string", "description": "Optional custom genome FASTA/FASTA.gz path." },
+                    "genome_ann": { "type": "string", "description": "Optional custom GFF3/GTF annotation path." },
+                    "ignore_tx": { "type": "array", "items": { "type": "string" }, "description": "Optional adjacent transcript IDs to ignore." },
+                    "csv_out": { "type": "string", "description": "Optional CSV output path." },
+                    "xlsx_out": { "type": "string", "description": "Optional Excel (.xlsx) output path." },
+                    "svg_out": { "type": "string", "description": "Optional SVG schematic output path." }
+                },
+                "required": ["gene"]
+            }
+        }),
+        json!({
+            "name": "mut_design",
+            "cli": "mut design",
+            "description": "Design overlap-extension point mutation primers (Mut-F/Mut-R) from a genome gene/transcript or raw CDS sequence. Supports nucleotide SNPs (125C>G, 125G) and direct amino acid substitutions (p.Ala42Lys, A42K, Q50*, aa42>K, p.Ala42Lys(AAG)), returning exact primer-to-codon alignments.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "muts": { "type": "string", "description": "Comma-separated nucleotide or amino acid mutations (e.g. '125C>G', 'p.Ala42Lys', 'aa42>K', 'D20*')." },
+                    "gene": { "type": "string", "description": "Gene or transcript ID (uses built-in or custom genome)." },
+                    "tx": { "type": "string", "description": "Optional transcript isoform ID." },
+                    "cds": { "type": "string", "description": "Raw CDS/FASTA sequence (alternative to gene)." },
+                    "cds_file": { "type": "string", "description": "Path to file containing CDS sequence." },
+                    "name": { "type": "string", "default": "CustomCDS", "description": "Gene label when using --cds." },
+                    "backend": { "type": "string", "enum": ["primerman", "santalucia"], "default": "primerman" },
+                    "genome_fa": { "type": "string" },
+                    "genome_ann": { "type": "string" },
+                    "csv_out": { "type": "string" },
+                    "xlsx_out": { "type": "string" }
+                },
+                "required": ["muts"]
+            }
+        }),
+        json!({
+            "name": "mut_preview_cds",
+            "cli": "mut preview-cds",
+            "description": "Load transcript CDS & translated protein preview for a gene/transcript ID, optionally inspecting a specific 1-based codon and recommending the minimal-mismatch synonymous codon for a target amino acid.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "gene": { "type": "string", "description": "Gene or transcript ID (e.g. FG2G33560)." },
+                    "tx": { "type": "string" },
+                    "genome_fa": { "type": "string" },
+                    "genome_ann": { "type": "string" },
+                    "codon_pos": { "type": "integer", "minimum": 1, "description": "Optional 1-based amino acid/codon position to inspect." },
+                    "target_aa": { "type": "string", "description": "Optional target amino acid (1-letter, 3-letter, or '*') to find optimal codon." }
+                },
+                "required": ["gene"]
+            }
+        }),
+        json!({
+            "name": "plasmid_dual_insert",
+            "cli": "plasmid dual-insert",
+            "description": "Insert (or replace the arc between) two restriction cut sites on a circular or linear plasmid, update the recombinant plasmid map & remapped features, and design the junction homology-arm insert primer pair (Insert-F / Insert-R).",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Vector plasmid file (.gb/.gbk/.dna/.pmdna/.fasta)." },
+                    "seq": { "type": "string", "description": "Inline vector DNA sequence." },
+                    "name": { "type": "string", "default": "Vector" },
+                    "circular": { "type": "boolean", "default": true },
+                    "site1_enzyme": { "type": "string", "description": "First restriction enzyme name (e.g. EcoRI)." },
+                    "site2_enzyme": { "type": "string", "description": "Second restriction enzyme name (e.g. HindIII)." },
+                    "site1_pos": { "type": "integer", "minimum": 1, "description": "Optional explicit 1-based cut coordinate for site 1." },
+                    "site2_pos": { "type": "integer", "minimum": 1, "description": "Optional explicit 1-based cut coordinate for site 2." },
+                    "insert_seq": { "type": "string", "description": "Inline DNA insert sequence (>=20 bp)." },
+                    "insert_file": { "type": "string", "description": "Path to DNA insert file." },
+                    "insert_name": { "type": "string", "default": "Insert_GOI" },
+                    "replace_shorter": { "type": "boolean", "default": true },
+                    "insert_revcomp": { "type": "boolean", "default": false },
+                    "homology_arm_bp": { "type": "integer", "default": 20 },
+                    "target_tm_c": { "type": "number", "default": 60.0 },
+                    "out": { "type": "string", "description": "Optional output path (.gb/.dna) for recombinant plasmid." },
+                    "svg_out": { "type": "string", "description": "Optional output path for recombinant plasmid SVG map." }
+                }
+            }
+        }),
+        json!({
+            "name": "plasmid_pull_to_whiteboard",
+            "cli": "plasmid pull-whiteboard",
+            "description": "Pull a DNA region (by start/end coordinates, annotated feature name, or dual restriction enzyme interval) from a plasmid directly into a .md whiteboard canvas (Sequence card) or freeform Markdown note.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Vector plasmid file (.gb/.gbk/.dna/.pmdna/.fasta)." },
+                    "seq": { "type": "string", "description": "Inline vector DNA sequence." },
+                    "name": { "type": "string", "default": "Plasmid" },
+                    "circular": { "type": "boolean", "default": true },
+                    "whiteboard_file": { "type": "string", "description": "Target .md whiteboard or note path." },
+                    "start": { "type": "integer", "minimum": 1, "description": "1-based start coordinate (circular wrap supported)." },
+                    "end": { "type": "integer", "minimum": 1, "description": "1-based end coordinate." },
+                    "feature_name": { "type": "string", "description": "Extract exact sequence of an annotated feature by name." },
+                    "site1_enzyme": { "type": "string", "description": "First enzyme for dual-cut interval extraction." },
+                    "site2_enzyme": { "type": "string", "description": "Second enzyme for dual-cut interval extraction." },
+                    "revcomp": { "type": "boolean", "default": false },
+                    "card_title": { "type": "string" },
+                    "to_md_note": { "type": "boolean", "default": false, "description": "Append as ```dna block in freeform Markdown note instead of card canvas." }
+                },
+                "required": ["whiteboard_file"]
+            }
+        }),
+        json!({
+            "name": "whiteboard_search",
+            "cli": "whiteboard search",
+            "description": "Search a DNA subsequence / IUPAC motif across all cards in a .md whiteboard canvas or all DNA blocks in a freeform Markdown note, with optional mismatch tolerance and reverse-complement matching.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Path to .md whiteboard or Markdown note." },
+                    "query": { "type": "string", "description": "DNA / primer / IUPAC query motif." },
+                    "max_mismatches": { "type": "integer", "default": 0, "minimum": 0, "maximum": 5 },
+                    "search_rc": { "type": "boolean", "default": true }
+                },
+                "required": ["file", "query"]
+            }
+        }),
+        json!({
+            "name": "db_export_whiteboard",
+            "cli": "db export-whiteboard",
+            "description": "Export selected or all primers from the primer database into a .md whiteboard canvas as deduplicated Primer cards with strand, GC%, Tm, and notes.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Target .md whiteboard file path (created if missing)." },
+                    "db_file": { "type": "string", "description": "Optional custom primer database JSON path." },
+                    "set": { "type": "string", "description": "Optional database set name." },
+                    "names": { "type": "array", "items": { "type": "string" }, "description": "Optional subset of primer names to export." }
+                },
+                "required": ["file"]
+            }
+        }),
+        json!({
+            "name": "genome_extract",
+            "cli": "genome extract",
+            "description": "Extract a genomic DNA interval from built-in PH-1 or custom FASTA/FASTA.gz (+ optional GFF3/GTF annotation), by chromosome coordinates or gene ID, with optional upstream/downstream flanks and reverse complement.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "chrom": { "type": "string", "description": "Chromosome/contig ID (optional if gene is given)." },
+                    "gene": { "type": "string", "description": "Gene/transcript ID to resolve coordinates from annotation." },
+                    "start": { "type": "integer", "minimum": 1 },
+                    "end": { "type": "integer", "minimum": 1 },
+                    "flank_up": { "type": "integer", "default": 0 },
+                    "flank_down": { "type": "integer", "default": 0 },
+                    "revcomp": { "type": "boolean", "default": false },
+                    "fasta": { "type": "string", "description": "Optional custom FASTA/FASTA.gz path." },
+                    "ann": { "type": "string", "description": "Optional custom GFF3/GTF path." }
+                }
+            }
+        }),
+        json!({
+            "name": "trace_align",
+            "cli": "trace align",
+            "description": "Align a Sanger .ab1 chromatogram trace against a reference DNA sequence (auto forward/reverse-complement orientation with peak reversal), returning identity %, SNPs/indels, amino acid changes, and heterozygous double-peak calls.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "ab1_file": { "type": "string", "description": "Path to .ab1 / .abi chromatogram file." },
+                    "ref_seq": { "type": "string", "description": "Inline reference DNA sequence." },
+                    "ref_file": { "type": "string", "description": "Path to reference sequence file (FASTA/GenBank/text)." },
+                    "het_ratio": { "type": "number", "default": 0.35, "description": "Secondary/primary peak ratio threshold for heterozygous double-peak detection." },
+                    "frame": { "type": "integer", "enum": [1, 2, 3], "description": "Optional coding reading frame (+1/+2/+3) for amino acid change annotation." }
+                },
+                "required": ["ab1_file"]
+            }
+        }),
     ]
 }
 

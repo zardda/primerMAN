@@ -497,7 +497,7 @@ fn cli_plasmid_and_cloning_tools_end_to_end() {
     let schema_res = run_cli(&s_args(&["schema"]));
     assert_eq!(schema_res.exit_code, EXIT_OK);
     let schema_data = schema_res.envelope.data.unwrap();
-    assert_eq!(schema_data["tool_count"].as_u64().unwrap(), 36);
+    assert_eq!(schema_data["tool_count"].as_u64().unwrap(), 45);
 
     let mcp_list = handle_mcp_jsonrpc_message(&json!({
         "jsonrpc": "2.0",
@@ -505,7 +505,7 @@ fn cli_plasmid_and_cloning_tools_end_to_end() {
         "method": "tools/list"
     }))
     .unwrap();
-    assert_eq!(mcp_list["result"]["tools"].as_array().unwrap().len(), 36);
+    assert_eq!(mcp_list["result"]["tools"].as_array().unwrap().len(), 45);
 
     // 2. Inspect & convert example plasmid (.gb -> .dna -> inspect)
     let tmp_gb = std::env::temp_dir().join(format!("pm_cli_test_{}.gb", std::process::id()));
@@ -645,6 +645,229 @@ fn cli_plasmid_and_cloning_tools_end_to_end() {
     let _ = std::fs::remove_file(&tmp_svg);
     let _ = std::fs::remove_file(&gel_svg);
     let _ = std::fs::remove_file(&entr_path);
+}
+
+#[test]
+fn cli_v044_new_tools_end_to_end() {
+    use primerman::model::plasmid::PlasmidDoc;
+
+    // 1. Verify all 9 new tools exist in schema
+    let schema = dispatch_tool("schema", &json!({}));
+    assert!(schema.ok);
+    let sd = schema.data.unwrap();
+    assert_eq!(sd["tool_count"].as_u64().unwrap(), 45);
+    let names: Vec<&str> = sd["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for required in [
+        "ko_design",
+        "mut_design",
+        "mut_preview_cds",
+        "plasmid_dual_insert",
+        "plasmid_pull_to_whiteboard",
+        "whiteboard_search",
+        "db_export_whiteboard",
+        "genome_extract",
+        "trace_align",
+    ] {
+        assert!(names.contains(&required), "missing CLI tool: {}", required);
+    }
+
+    // 2. ko_design on built-in PH-1 FG2G33560
+    let ko = dispatch_tool("ko_design", &json!({ "gene": "FG2G33560", "marker": "HTK" }));
+    assert!(ko.ok, "ko_design failed: {:?}", ko.error);
+    let kod = ko.data.unwrap();
+    assert_eq!(kod["gene"], "FG2G33560");
+    assert!(kod["primers"]["1F"]["seq_full"].as_str().unwrap().len() >= 18);
+
+    // 3. mut_preview_cds with codon + target AA recommendation
+    let prev = dispatch_tool(
+        "mut_preview_cds",
+        &json!({ "gene": "FG2G33560", "codon_pos": 42, "target_aa": "K" }),
+    );
+    assert!(prev.ok, "mut_preview_cds failed: {:?}", prev.error);
+    let pd = prev.data.unwrap();
+    assert_eq!(pd["codon_info"]["codon_pos"], 42);
+    assert_eq!(pd["codon_info"]["target_aa1"], "K");
+    assert!(pd["codon_info"]["best_codon"].as_str().unwrap().len() == 3);
+
+    // 4. mut_design with direct amino acid mutation (aa42>K)
+    let md = dispatch_tool(
+        "mut_design",
+        &json!({ "gene": "FG2G33560", "muts": "aa42>K" }),
+    );
+    assert!(md.ok, "mut_design failed: {:?}", md.error);
+    let mdd = md.data.unwrap();
+    assert_eq!(mdd["mut_protein_all"].as_str().unwrap().chars().nth(41), Some('K'));
+    assert!(mdd["items"][0]["seq_comparison"]["codons"].as_array().unwrap().len() >= 5);
+
+    // 5. plasmid_dual_insert (EcoRI..HindIII -> recombinant + Insert-F/R)
+    let demo_p = PlasmidDoc::demo_plasmid();
+    let vec_file = temp_file("vec", "dna");
+    let rec_file = temp_file("rec", "gb");
+    primerman::bio::plasmid_io::save_plasmid_to_file(&demo_p, &vec_file).unwrap();
+    let insert_seq = "ATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGACGGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAG";
+    let di = dispatch_tool(
+        "plasmid_dual_insert",
+        &json!({
+            "file": vec_file.to_str().unwrap(),
+            "site1_enzyme": "EcoRI",
+            "site2_enzyme": "HindIII",
+            "insert_name": "TestGOI",
+            "insert_seq": insert_seq,
+            "homology_arm_bp": 20,
+            "out": rec_file.to_str().unwrap()
+        }),
+    );
+    assert!(di.ok, "plasmid_dual_insert failed: {:?}", di.error);
+    let did = di.data.unwrap();
+    assert_eq!(did["insert_pair"]["fwd"]["homology_len"], 20);
+    assert_eq!(did["insert_pair"]["rev"]["homology_len"], 20);
+    assert!(rec_file.exists());
+
+    // 6. plasmid_pull_to_whiteboard + whiteboard_search
+    let wb_file = temp_file("wb", "md");
+    let pull = dispatch_tool(
+        "plasmid_pull_to_whiteboard",
+        &json!({
+            "file": rec_file.to_str().unwrap(),
+            "feature_name": "TestGOI",
+            "whiteboard_file": wb_file.to_str().unwrap()
+        }),
+    );
+    assert!(pull.ok, "plasmid_pull_to_whiteboard failed: {:?}", pull.error);
+    let seq_card_id = pull.data.unwrap()["card_id"].as_str().unwrap().to_string();
+
+    let srch = dispatch_tool(
+        "whiteboard_search",
+        &json!({ "file": wb_file.to_str().unwrap(), "query": "GAGCAAGG", "search_rc": true }),
+    );
+    assert!(srch.ok, "whiteboard_search failed: {:?}", srch.error);
+    let srd = srch.data.unwrap();
+    assert_eq!(srd["match_count"], 1);
+    assert_eq!(srd["matches"][0]["hits"][0]["start_1based"], 6);
+
+    // 7. db_add -> db_export_whiteboard -> whiteboard_link triggers auto_pcr_summary
+    let db_file = temp_file("db", "json");
+    let f_seq = format!("GAATTC{}", &insert_seq[..22]);
+    let r_seq = primerman::model::iupac::reverse_complement(&insert_seq[insert_seq.len() - 22..]);
+    assert!(dispatch_tool(
+        "db_add",
+        &json!({ "db_file": db_file.to_str().unwrap(), "name": "GOI_F", "strand": "sense", "seq": f_seq })
+    ).ok);
+    assert!(dispatch_tool(
+        "db_add",
+        &json!({ "db_file": db_file.to_str().unwrap(), "name": "GOI_R", "strand": "antisense", "seq": r_seq })
+    ).ok);
+    let exp = dispatch_tool(
+        "db_export_whiteboard",
+        &json!({ "db_file": db_file.to_str().unwrap(), "file": wb_file.to_str().unwrap() }),
+    );
+    assert!(exp.ok, "db_export_whiteboard failed: {:?}", exp.error);
+    let exp_d = exp.data.unwrap();
+    assert_eq!(exp_d["added"], 2);
+    let pid_f = exp_d["exported"][0]["card_id"].as_str().unwrap().to_string();
+    let pid_r = exp_d["exported"][1]["card_id"].as_str().unwrap().to_string();
+
+    let l1 = dispatch_tool(
+        "whiteboard_link",
+        &json!({ "file": wb_file.to_str().unwrap(), "from": pid_f, "to": seq_card_id, "label": "F" }),
+    );
+    assert!(l1.ok);
+    assert!(l1.data.unwrap().get("auto_pcr_summary").is_none());
+
+    let l2 = dispatch_tool(
+        "whiteboard_link",
+        &json!({ "file": wb_file.to_str().unwrap(), "from": pid_r, "to": seq_card_id, "label": "R" }),
+    );
+    assert!(l2.ok);
+    let l2d = l2.data.unwrap();
+    assert_eq!(
+        l2d["auto_pcr_summary"]["product_len_bp"].as_u64(),
+        Some((insert_seq.len() + 6) as u64)
+    );
+
+    // 8. genome_extract on built-in PH-1
+    let gext = dispatch_tool(
+        "genome_extract",
+        &json!({ "gene": "FG2G33560", "flank_up": 100, "flank_down": 100 }),
+    );
+    assert!(gext.ok, "genome_extract failed: {:?}", gext.error);
+    assert!(gext.data.unwrap()["length_bp"].as_u64().unwrap() > 200);
+
+    // 9. trace_align using minimal synthetic ABIF chromatogram
+    let ref_seq = "AAACCCGGGTTTATGCCGGCTAAACCCGGGTTT";
+    let read_bases = b"CCGGGTTTATGCGGGCTAAACCC";
+    let ab1_file = temp_file("trace", "ab1");
+    let mut dir = Vec::new();
+    let mut payload = Vec::new();
+    let base_off = 128usize;
+    let push_entry = |dir: &mut Vec<u8>, payload: &mut Vec<u8>, tag: &[u8; 4], num: u32, data: &[u8]| {
+        dir.extend_from_slice(tag);
+        dir.extend_from_slice(&num.to_be_bytes());
+        dir.extend_from_slice(&2u16.to_be_bytes());
+        dir.extend_from_slice(&1u16.to_be_bytes());
+        dir.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        dir.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        if data.len() <= 4 {
+            let mut inline = [0u8; 4];
+            inline[..data.len()].copy_from_slice(data);
+            dir.extend_from_slice(&inline);
+        } else {
+            let off = (base_off + payload.len()) as u32;
+            payload.extend_from_slice(data);
+            dir.extend_from_slice(&off.to_be_bytes());
+        }
+        dir.extend_from_slice(&0u32.to_be_bytes());
+    };
+    let step = 10usize;
+    let n_samp = (read_bases.len() + 2) * step;
+    let mut ch = [vec![5u16; n_samp], vec![5u16; n_samp], vec![5u16; n_samp], vec![5u16; n_samp]];
+    let mut ploc = Vec::new();
+    for (i, &b) in read_bases.iter().enumerate() {
+        let pos = (i + 1) * step;
+        ploc.push(pos as u16);
+        let ci = match b { b'G' => 0, b'A' => 1, b'T' => 2, _ => 3 };
+        ch[ci][pos] = 900;
+    }
+    let quals = vec![40u8; read_bases.len()];
+    let cbytes: Vec<Vec<u8>> = ch.iter().map(|v| v.iter().flat_map(|x| x.to_be_bytes()).collect()).collect();
+    let pbytes: Vec<u8> = ploc.iter().flat_map(|x| x.to_be_bytes()).collect();
+    push_entry(&mut dir, &mut payload, b"FWO_", 1, b"GATC");
+    push_entry(&mut dir, &mut payload, b"DATA", 9, &cbytes[0]);
+    push_entry(&mut dir, &mut payload, b"DATA", 10, &cbytes[1]);
+    push_entry(&mut dir, &mut payload, b"DATA", 11, &cbytes[2]);
+    push_entry(&mut dir, &mut payload, b"DATA", 12, &cbytes[3]);
+    push_entry(&mut dir, &mut payload, b"PBAS", 2, read_bases);
+    push_entry(&mut dir, &mut payload, b"PLOC", 2, &pbytes);
+    push_entry(&mut dir, &mut payload, b"PCON", 2, &quals);
+    let dir_off = (base_off + payload.len()) as u32;
+    let mut buf = vec![0u8; base_off];
+    buf[0..4].copy_from_slice(b"ABIF");
+    buf[4..6].copy_from_slice(&101u16.to_be_bytes());
+    buf[18..22].copy_from_slice(&8u32.to_be_bytes());
+    buf[26..30].copy_from_slice(&dir_off.to_be_bytes());
+    buf.extend_from_slice(&payload);
+    buf.extend_from_slice(&dir);
+    std::fs::write(&ab1_file, &buf).unwrap();
+
+    let tr = dispatch_tool(
+        "trace_align",
+        &json!({ "ab1_file": ab1_file.to_str().unwrap(), "ref_seq": ref_seq, "frame": 1 }),
+    );
+    assert!(tr.ok, "trace_align failed: {:?}", tr.error);
+    let trd = tr.data.unwrap();
+    assert_eq!(trd["diff_count"], 1);
+    assert_eq!(trd["diffs"][0]["kind"], "SNP");
+
+    let _ = std::fs::remove_file(&vec_file);
+    let _ = std::fs::remove_file(&rec_file);
+    let _ = std::fs::remove_file(&wb_file);
+    let _ = std::fs::remove_file(&db_file);
+    let _ = std::fs::remove_file(&ab1_file);
 }
 
 

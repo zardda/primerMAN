@@ -6,7 +6,7 @@ $releaseExe = Join-Path $repoRoot 'target\release\primerMAN.exe'
 $releaseCliExe = Join-Path $repoRoot 'target\release\primerman-cli.exe'
 $distDir = Join-Path $repoRoot 'dist'
 $stagingDir = Join-Path $scriptDir 'staging'
-$outputExe = Join-Path $distDir 'primerMAN-0.4.3-windows-x64-setup.exe'
+$outputExe = Join-Path $distDir 'primerMAN-0.4.4-windows-x64-setup.exe'
 $sedPath = Join-Path $scriptDir 'primerMAN.SED'
 $iexpress = Join-Path $env:WINDIR 'System32\iexpress.exe'
 
@@ -63,11 +63,11 @@ AdminQuietInstCmd=%AdminQuietInstCmd%
 UserQuietInstCmd=%UserQuietInstCmd%
 SourceFiles=SourceFiles
 [Strings]
-InstallPrompt=Install primerMAN v0.4.3 to your computer?
+InstallPrompt=Install primerMAN v0.4.4 to your computer?
 DisplayLicense=
 FinishMessage=
 TargetName=$outputExe
-FriendlyName=primerMAN v0.4.3 Setup
+FriendlyName=primerMAN v0.4.4 Setup
 AppLaunched=cmd /c install.cmd
 PostInstallCmd=<None>
 AdminQuietInstCmd=cmd /c install.cmd -Silent
