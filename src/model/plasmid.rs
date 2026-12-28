@@ -503,6 +503,20 @@ impl PlasmidDoc {
         }
     }
 
+    /// Extract a 1-based inclusive circular-aware slice `[start_1based, end_1based]`.
+    pub fn slice_circular_1based(&self, start_1based: usize, end_1based: usize) -> String {
+        let n = self.sequence.len();
+        if n == 0 || start_1based == 0 || end_1based == 0 {
+            return String::new();
+        }
+        if start_1based <= end_1based && end_1based <= n {
+            return self.sequence[start_1based - 1..end_1based].to_string();
+        }
+        let start0 = (start_1based - 1) % n;
+        let end0 = end_1based % n;
+        self.slice_circular_0based(start0, end0)
+    }
+
     /// Sort features by start coordinate (ascending) then length (descending).
     pub fn sort_features(&mut self) {
         let n = self.sequence.len();
