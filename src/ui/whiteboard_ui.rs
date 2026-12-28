@@ -2,7 +2,13 @@ use crate::bio::oligo_tools::{calc_oligo_tm, fold_dna_mfe_zuker, two_primer_comp
 use crate::bio::restriction::analyze_restriction_sites;
 use crate::bio::structure::{analyze_primer, analyze_primer_pair, find_next_binding_site};
 use crate::model::database::DatabasePrimer;
-use crate::model::iupac::sanitize_dna;
+use crate::model::iupac::{complement_seq, reverse_complement, sanitize_dna};
+use crate::model::md_note::{
+    apply_highlight_annotation, demo_freeform_markdown, extract_annotations,
+    extract_primary_dna_from_block, insert_rc_below_query, insert_rc_below_range,
+    is_card_whiteboard_markdown, looks_like_dna_fragment, parse_markdown_blocks,
+    remove_annotation_by_index, strip_highlight_in_range, HighlightColor, InlineSpan, MdBlock,
+};
 use crate::model::primer::PrimerStrand;
 use crate::model::sequence::SequenceDocument;
 use crate::model::whiteboard::{
@@ -13,6 +19,25 @@ use crate::ui::app::{EditPrimerState, PrimerManApp, WorkspaceTab};
 use crate::ui::oligo_ui::OligoSubTab;
 use crate::ui::{base_color, tr};
 use eframe::egui;
+use std::path::PathBuf;
+
+/// Workspace mode inside the Whiteboard (`.md`) tab:
+/// - `Document`: normal freeform Markdown writing & rich preview (no forced cards), with highlight
+///   annotations and below-sequence reverse complement display.
+/// - `Canvas`: draggable card whiteboard canvas (`egui::Painter`) with edges and card inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhiteboardViewMode {
+    Document,
+    Canvas,
+}
+
+/// Pane layout inside Freeform Markdown Document mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocPaneLayout {
+    Split,
+    EditOnly,
+    PreviewOnly,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTextField {
@@ -30,6 +55,21 @@ enum DragMode {
 }
 
 pub struct WhiteboardState {
+    // Mode & Freeform Markdown Document state
+    pub view_mode: WhiteboardViewMode,
+    pub doc_layout: DocPaneLayout,
+    pub freeform_md: String,
+    pub freeform_path: Option<PathBuf>,
+    pub freeform_dirty: bool,
+    pub freeform_sel_range: Option<(usize, usize)>,
+    pub active_highlight_color: HighlightColor,
+    pub pending_note_text: String,
+    pub show_rc_below_in_preview: bool,
+    pub show_comp_strand_in_preview: bool,
+    pub show_annotations_drawer: bool,
+    pub active_annotation_index: Option<usize>,
+
+    // Card Canvas Whiteboard state
     pub doc: WhiteboardDoc,
     pub selected_card_id: Option<String>,
     pub connect_mode: bool,
@@ -52,6 +92,18 @@ impl Default for WhiteboardState {
         let doc = WhiteboardDoc::demo_board();
         let first_id = doc.cards.first().map(|c| c.id.clone());
         Self {
+            view_mode: WhiteboardViewMode::Document,
+            doc_layout: DocPaneLayout::Split,
+            freeform_md: demo_freeform_markdown(),
+            freeform_path: None,
+            freeform_dirty: false,
+            freeform_sel_range: None,
+            active_highlight_color: HighlightColor::Yellow,
+            pending_note_text: String::new(),
+            show_rc_below_in_preview: true,
+            show_comp_strand_in_preview: true,
+            show_annotations_drawer: true,
+            active_annotation_index: None,
             doc,
             selected_card_id: first_id,
             connect_mode: false,
@@ -73,63 +125,113 @@ impl Default for WhiteboardState {
 impl WhiteboardState {
     pub fn open_md_dialog(&mut self) -> Option<Result<String, String>> {
         let path = rfd::FileDialog::new()
-            .add_filter("Markdown Whiteboard (*.md)", &["md", "markdown"])
+            .add_filter("Markdown (*.md)", &["md", "markdown"])
             .add_filter("All Files", &["*"])
             .pick_file()?;
-        match WhiteboardDoc::load_from_file(&path) {
-            Ok(doc) => {
-                let count = doc.cards.len();
-                let first_id = doc.cards.first().map(|c| c.id.clone());
-                self.doc = doc;
-                self.selected_card_id = first_id;
-                self.connect_source_id = None;
-                self.last_sel_range = None;
-                self.raw_md_buffer = self.doc.to_markdown();
-                Some(Ok(format!(
-                    "Loaded Markdown whiteboard '{}' ({} cards)",
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                return Some(Err(format!(
+                    "Failed to read '{}': {}",
                     path.display(),
-                    count
-                )))
+                    e
+                )));
             }
-            Err(e) => Some(Err(e)),
+        };
+
+        if is_card_whiteboard_markdown(&raw) {
+            let mut doc = WhiteboardDoc::from_markdown(&raw);
+            doc.file_path = Some(path.clone());
+            doc.dirty = false;
+            let count = doc.cards.len();
+            let first_id = doc.cards.first().map(|c| c.id.clone());
+            self.doc = doc;
+            self.selected_card_id = first_id;
+            self.connect_source_id = None;
+            self.last_sel_range = None;
+            self.raw_md_buffer = self.doc.to_markdown();
+            self.view_mode = WhiteboardViewMode::Canvas;
+            Some(Ok(format!(
+                "Loaded card whiteboard '{}' ({} cards)",
+                path.display(),
+                count
+            )))
+        } else {
+            let line_count = raw.lines().count();
+            self.freeform_md = raw;
+            self.freeform_path = Some(path.clone());
+            self.freeform_dirty = false;
+            self.freeform_sel_range = None;
+            self.active_annotation_index = None;
+            self.view_mode = WhiteboardViewMode::Document;
+            Some(Ok(format!(
+                "Loaded freeform Markdown '{}' ({} lines)",
+                path.display(),
+                line_count
+            )))
         }
     }
 
     pub fn save_md_dialog(&mut self, save_as: bool) -> Option<Result<String, String>> {
-        let target = if !save_as {
-            self.doc.file_path.clone()
-        } else {
-            None
-        };
-        let path = target.or_else(|| {
-            let base = self
-                .doc
-                .title
-                .chars()
-                .map(|c| {
-                    if c.is_alphanumeric() || c == '_' || c == '-' {
-                        c
-                    } else {
-                        '_'
+        match self.view_mode {
+            WhiteboardViewMode::Document => {
+                let target = if !save_as {
+                    self.freeform_path.clone()
+                } else {
+                    None
+                };
+                let path = target.or_else(|| {
+                    rfd::FileDialog::new()
+                        .set_file_name("research_notes.md")
+                        .add_filter("Markdown (*.md)", &["md"])
+                        .save_file()
+                })?;
+                match std::fs::write(&path, &self.freeform_md) {
+                    Ok(()) => {
+                        self.freeform_path = Some(path.clone());
+                        self.freeform_dirty = false;
+                        Some(Ok(format!("Saved Markdown note to {}", path.display())))
                     }
-                })
-                .collect::<String>();
-            let fname = if base.is_empty() {
-                "whiteboard.md".to_string()
-            } else {
-                format!("{}.md", base)
-            };
-            rfd::FileDialog::new()
-                .set_file_name(fname)
-                .add_filter("Markdown Whiteboard (*.md)", &["md"])
-                .save_file()
-        })?;
-        match self.doc.save_to_file(&path) {
-            Ok(()) => {
-                self.raw_md_buffer = self.doc.to_markdown();
-                Some(Ok(format!("Saved Markdown whiteboard to {}", path.display())))
+                    Err(e) => Some(Err(format!("Failed to write '{}': {}", path.display(), e))),
+                }
             }
-            Err(e) => Some(Err(e)),
+            WhiteboardViewMode::Canvas => {
+                let target = if !save_as {
+                    self.doc.file_path.clone()
+                } else {
+                    None
+                };
+                let path = target.or_else(|| {
+                    let base = self
+                        .doc
+                        .title
+                        .chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || c == '_' || c == '-' {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect::<String>();
+                    let fname = if base.is_empty() {
+                        "whiteboard.md".to_string()
+                    } else {
+                        format!("{}.md", base)
+                    };
+                    rfd::FileDialog::new()
+                        .set_file_name(fname)
+                        .add_filter("Markdown Whiteboard (*.md)", &["md"])
+                        .save_file()
+                })?;
+                match self.doc.save_to_file(&path) {
+                    Ok(()) => {
+                        self.raw_md_buffer = self.doc.to_markdown();
+                        Some(Ok(format!("Saved Markdown whiteboard to {}", path.display())))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
         }
     }
 
@@ -178,16 +280,52 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
     let mut actions: Vec<WhiteboardAction> = Vec::new();
 
     // -----------------------------------------------------------------------
-    // Top Toolbar
+    // Top Toolbar (Mode Switcher + Shared File Actions + Mode-Specific Controls)
     // -----------------------------------------------------------------------
     ui.horizontal_wrapped(|ui| {
+        // Primary Mode Switcher: Freeform Markdown Document vs Draggable Card Canvas
+        if ui
+            .selectable_label(
+                app.whiteboard.view_mode == WhiteboardViewMode::Document,
+                egui::RichText::new(tr(zh, "📄 Markdown Note", "📄 自由 Markdown 文档")).strong(),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Write and read normal plain-text .md directly (no forced cards), with highlight annotations & reverse complement displayed below sequences",
+                "像 Obsidian / VS Code 一样正常书写与预览纯文本 .md（不强制生成卡片），支持加亮批注与在序列下方显示反向互补",
+            ))
+            .clicked()
+        {
+            app.whiteboard.view_mode = WhiteboardViewMode::Document;
+        }
+        if ui
+            .selectable_label(
+                app.whiteboard.view_mode == WhiteboardViewMode::Canvas,
+                egui::RichText::new(tr(zh, "🗂 Card Canvas", "🗂 卡片白板画布")).strong(),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Visual draggable cards & edges whiteboard canvas",
+                "可视化自由拖拽序列/引物卡片与连线白板画布",
+            ))
+            .clicked()
+        {
+            app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+        }
+
+        ui.separator();
+
         if ui
             .button(egui::RichText::new(tr(zh, "📂 Open .md...", "📂 打开 .md...")).strong())
             .clicked()
         {
             actions.push(WhiteboardAction::OpenMd);
         }
-        let save_lbl = if app.whiteboard.doc.dirty {
+        let is_dirty = match app.whiteboard.view_mode {
+            WhiteboardViewMode::Document => app.whiteboard.freeform_dirty,
+            WhiteboardViewMode::Canvas => app.whiteboard.doc.dirty,
+        };
+        let save_lbl = if is_dirty {
             tr(zh, "💾 Save .md *", "💾 保存 .md *")
         } else {
             tr(zh, "💾 Save .md", "💾 保存 .md")
@@ -201,221 +339,363 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
         {
             actions.push(WhiteboardAction::SaveMd(true));
         }
-        if ui
-            .selectable_label(
-                app.whiteboard.show_raw_md_window,
-                tr(zh, "📝 Live .md", "📝 源码 .md"),
-            )
-            .on_hover_text(tr(
-                zh,
-                "View or directly edit raw Markdown (Obsidian / VS Code compatible)",
-                "查看或直接编辑标准 Markdown 文本（兼容 Obsidian / VS Code / 记事本）",
-            ))
-            .clicked()
-        {
-            app.whiteboard.show_raw_md_window = !app.whiteboard.show_raw_md_window;
-            if app.whiteboard.show_raw_md_window {
-                app.whiteboard.raw_md_buffer = app.whiteboard.doc.to_markdown();
+
+        ui.separator();
+
+        match app.whiteboard.view_mode {
+            WhiteboardViewMode::Document => {
+                // Pane layout selector
+                if ui
+                    .selectable_label(
+                        app.whiteboard.doc_layout == DocPaneLayout::EditOnly,
+                        tr(zh, "✏ Edit", "✏ 仅编辑"),
+                    )
+                    .clicked()
+                {
+                    app.whiteboard.doc_layout = DocPaneLayout::EditOnly;
+                }
+                if ui
+                    .selectable_label(
+                        app.whiteboard.doc_layout == DocPaneLayout::Split,
+                        tr(zh, "◫ Split", "◫ 分屏预览"),
+                    )
+                    .clicked()
+                {
+                    app.whiteboard.doc_layout = DocPaneLayout::Split;
+                }
+                if ui
+                    .selectable_label(
+                        app.whiteboard.doc_layout == DocPaneLayout::PreviewOnly,
+                        tr(zh, "👁 Preview", "👁 仅预览"),
+                    )
+                    .clicked()
+                {
+                    app.whiteboard.doc_layout = DocPaneLayout::PreviewOnly;
+                }
+
+                ui.separator();
+
+                if ui
+                    .button(tr(zh, "📥 Insert Active Seq", "📥 插入当前序列"))
+                    .on_hover_text(tr(
+                        zh,
+                        "Append the active Sequence Manager DNA sequence as a ```dna block",
+                        "将当前活动序列以 ```dna 代码块插入到 Markdown 文档中",
+                    ))
+                    .clicked()
+                {
+                    actions.push(WhiteboardAction::ImportActiveSeq);
+                }
+                let doc_pair_btn_label = match &app.current_pair {
+                    Some(p) if p.product_length > 0 => format!(
+                        "{} ({} bp)",
+                        tr(zh, "📥 Insert Primer Pair", "📥 插入当前引物对"),
+                        p.product_length
+                    ),
+                    _ => tr(zh, "📥 Insert Primer Pair", "📥 插入当前引物对").to_string(),
+                };
+                if ui
+                    .button(doc_pair_btn_label)
+                    .on_hover_text(tr(
+                        zh,
+                        "Append the active Primer Design pair, product size (bp), and amplicon into the Markdown note",
+                        "将当前引物设计的正反向引物、产物大小 (bp) 及扩增产物插入到 Markdown 文档中",
+                    ))
+                    .clicked()
+                {
+                    actions.push(WhiteboardAction::ImportCurrentPair);
+                }
+
+                ui.separator();
+
+                ui.checkbox(
+                    &mut app.whiteboard.show_rc_below_in_preview,
+                    tr(zh, "Show RC Below", "下方显示反向互补"),
+                );
+                if app.whiteboard.show_rc_below_in_preview {
+                    ui.checkbox(
+                        &mut app.whiteboard.show_comp_strand_in_preview,
+                        tr(zh, "3'←5' Comp", "显示 3'←5' 互补链"),
+                    );
+                }
+                ui.checkbox(
+                    &mut app.whiteboard.show_annotations_drawer,
+                    tr(zh, "Annotations", "批注列表"),
+                );
+
+                ui.separator();
+
+                if ui
+                    .small_button(tr(zh, "⇄ To Cards", "⇄ 转为卡片画布"))
+                    .on_hover_text(tr(
+                        zh,
+                        "Optional: parse current Markdown sections into draggable cards on the Canvas tab",
+                        "可选：将当前 Markdown 分节解析到卡片画布（原自由文档保持不变）",
+                    ))
+                    .clicked()
+                {
+                    let parsed = WhiteboardDoc::from_markdown(&app.whiteboard.freeform_md);
+                    let cnt = parsed.cards.len();
+                    let first_id = parsed.cards.first().map(|c| c.id.clone());
+                    app.whiteboard.doc = parsed;
+                    app.whiteboard.selected_card_id = first_id;
+                    app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
+                    actions.push(WhiteboardAction::Status(
+                        format!(
+                            "{} ({} cards)",
+                            tr(
+                                zh,
+                                "Converted Markdown sections to Card Canvas",
+                                "已将 Markdown 分节转换为卡片画布"
+                            ),
+                            cnt
+                        ),
+                        false,
+                    ));
+                }
+            }
+            WhiteboardViewMode::Canvas => {
+                if ui
+                    .selectable_label(
+                        app.whiteboard.show_raw_md_window,
+                        tr(zh, "📝 Live .md", "📝 源码 .md"),
+                    )
+                    .on_hover_text(tr(
+                        zh,
+                        "View or directly edit raw card-board Markdown (Obsidian / VS Code compatible)",
+                        "查看或直接编辑卡片白板对应的标准 Markdown 文本",
+                    ))
+                    .clicked()
+                {
+                    app.whiteboard.show_raw_md_window = !app.whiteboard.show_raw_md_window;
+                    if app.whiteboard.show_raw_md_window {
+                        app.whiteboard.raw_md_buffer = app.whiteboard.doc.to_markdown();
+                    }
+                }
+
+                ui.separator();
+
+                if ui
+                    .button(tr(zh, "+ 🧬 Sequence", "+ 🧬 序列卡"))
+                    .clicked()
+                {
+                    spawn_new_card(&mut app.whiteboard, CardKind::Sequence, zh);
+                }
+                if ui
+                    .button(tr(zh, "+ 🎯 Primer", "+ 🎯 引物卡"))
+                    .clicked()
+                {
+                    spawn_new_card(&mut app.whiteboard, CardKind::Primer, zh);
+                }
+                if ui.button(tr(zh, "+ 📝 Note", "+ 📝 便签")).clicked() {
+                    spawn_new_card(&mut app.whiteboard, CardKind::Note, zh);
+                }
+                if ui
+                    .button(tr(zh, "📥 From Active Seq", "📥 导入当前序列"))
+                    .on_hover_text(tr(
+                        zh,
+                        "Add the active Sequence Manager document as a Sequence card",
+                        "将当前打开的序列文档添加为画布序列卡片",
+                    ))
+                    .clicked()
+                {
+                    actions.push(WhiteboardAction::ImportActiveSeq);
+                }
+                let canvas_pair_btn_label = match &app.current_pair {
+                    Some(p) if p.product_length > 0 => format!(
+                        "{} ({} bp)",
+                        tr(zh, "📥 From Primer Pair", "📥 导入当前引物对"),
+                        p.product_length
+                    ),
+                    _ => tr(zh, "📥 From Primer Pair", "📥 导入当前引物对").to_string(),
+                };
+                if ui
+                    .button(canvas_pair_btn_label)
+                    .on_hover_text(tr(
+                        zh,
+                        "Import the current Primer Design pair as linked Primer cards + Amplicon card showing product size (bp)",
+                        "将当前引物设计的正反向引物导入为连线引物卡片，并生成显示产物大小 (bp) 的扩增产物卡片",
+                    ))
+                    .clicked()
+                {
+                    actions.push(WhiteboardAction::ImportCurrentPair);
+                }
+
+                ui.separator();
+
+                let connect_btn = ui.selectable_label(
+                    app.whiteboard.connect_mode,
+                    egui::RichText::new(tr(zh, "🔗 Connect", "🔗 连线模式")).strong(),
+                );
+                if connect_btn.clicked() {
+                    app.whiteboard.connect_mode = !app.whiteboard.connect_mode;
+                    app.whiteboard.connect_source_id = None;
+                }
+                if app.whiteboard.connect_mode {
+                    ui.label(tr(zh, "Label:", "连线标签:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.whiteboard.new_edge_label)
+                            .desired_width(92.0)
+                            .hint_text(tr(zh, "e.g. amplifies", "如: 扩增/突变")),
+                    );
+                }
+
+                if ui
+                    .button(tr(zh, "⊞ Auto Layout", "⊞ 自动排布"))
+                    .clicked()
+                {
+                    app.whiteboard.doc.auto_layout();
+                    app.whiteboard.doc.pan = [0.0, 0.0];
+                    app.whiteboard.doc.zoom = 1.0;
+                }
+                if ui
+                    .button(tr(zh, "🎯 Reset View", "🎯 重置视图"))
+                    .clicked()
+                {
+                    app.whiteboard.doc.pan = [0.0, 0.0];
+                    app.whiteboard.doc.zoom = 1.0;
+                }
+                if ui.button("−").clicked() {
+                    app.whiteboard.doc.zoom = (app.whiteboard.doc.zoom / 1.15).clamp(0.35, 2.2);
+                }
+                ui.label(format!("{:.0}%", app.whiteboard.doc.zoom * 100.0));
+                if ui.button("+").clicked() {
+                    app.whiteboard.doc.zoom = (app.whiteboard.doc.zoom * 1.15).clamp(0.35, 2.2);
+                }
+                ui.checkbox(
+                    &mut app.whiteboard.snap_to_grid,
+                    tr(zh, "Snap", "网格吸附"),
+                );
+                ui.checkbox(
+                    &mut app.whiteboard.show_inspector,
+                    tr(zh, "Inspector", "属性/快捷操作面板"),
+                );
             }
         }
-
-        ui.separator();
-
-        if ui
-            .button(tr(zh, "+ 🧬 Sequence", "+ 🧬 序列卡"))
-            .clicked()
-        {
-            spawn_new_card(&mut app.whiteboard, CardKind::Sequence, zh);
-        }
-        if ui
-            .button(tr(zh, "+ 🎯 Primer", "+ 🎯 引物卡"))
-            .clicked()
-        {
-            spawn_new_card(&mut app.whiteboard, CardKind::Primer, zh);
-        }
-        if ui.button(tr(zh, "+ 📝 Note", "+ 📝 便签")).clicked() {
-            spawn_new_card(&mut app.whiteboard, CardKind::Note, zh);
-        }
-        if ui
-            .button(tr(zh, "📥 From Active Seq", "📥 导入当前序列"))
-            .on_hover_text(tr(
-                zh,
-                "Add the active Sequence Manager document as a Sequence card",
-                "将当前打开的序列文档添加为画布序列卡片",
-            ))
-            .clicked()
-        {
-            actions.push(WhiteboardAction::ImportActiveSeq);
-        }
-        if ui
-            .button(tr(zh, "📥 From Primer Pair", "📥 导入当前引物对"))
-            .on_hover_text(tr(
-                zh,
-                "Import the current Primer Design pair as linked Primer cards",
-                "将当前引物设计的正反向引物导入为连线引物卡片",
-            ))
-            .clicked()
-        {
-            actions.push(WhiteboardAction::ImportCurrentPair);
-        }
-
-        ui.separator();
-
-        let connect_btn = ui.selectable_label(
-            app.whiteboard.connect_mode,
-            egui::RichText::new(tr(zh, "🔗 Connect", "🔗 连线模式")).strong(),
-        );
-        if connect_btn.clicked() {
-            app.whiteboard.connect_mode = !app.whiteboard.connect_mode;
-            app.whiteboard.connect_source_id = None;
-        }
-        if app.whiteboard.connect_mode {
-            ui.label(tr(zh, "Label:", "连线标签:"));
-            ui.add(
-                egui::TextEdit::singleline(&mut app.whiteboard.new_edge_label)
-                    .desired_width(92.0)
-                    .hint_text(tr(zh, "e.g. amplifies", "如: 扩增/突变")),
-            );
-        }
-
-        if ui
-            .button(tr(zh, "⊞ Auto Layout", "⊞ 自动排布"))
-            .clicked()
-        {
-            app.whiteboard.doc.auto_layout();
-            app.whiteboard.doc.pan = [0.0, 0.0];
-            app.whiteboard.doc.zoom = 1.0;
-        }
-        if ui
-            .button(tr(zh, "🎯 Reset View", "🎯 重置视图"))
-            .clicked()
-        {
-            app.whiteboard.doc.pan = [0.0, 0.0];
-            app.whiteboard.doc.zoom = 1.0;
-        }
-        if ui.button("−").clicked() {
-            app.whiteboard.doc.zoom = (app.whiteboard.doc.zoom / 1.15).clamp(0.35, 2.2);
-        }
-        ui.label(format!("{:.0}%", app.whiteboard.doc.zoom * 100.0));
-        if ui.button("+").clicked() {
-            app.whiteboard.doc.zoom = (app.whiteboard.doc.zoom * 1.15).clamp(0.35, 2.2);
-        }
-        ui.checkbox(
-            &mut app.whiteboard.snap_to_grid,
-            tr(zh, "Snap", "网格吸附"),
-        );
-        ui.checkbox(
-            &mut app.whiteboard.show_inspector,
-            tr(zh, "Inspector", "属性/快捷操作面板"),
-        );
     });
 
-    // Secondary compact board-title & file-path strip
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(tr(zh, "Board:", "白板标题:")).small());
-        if ui
-            .add(
-                egui::TextEdit::singleline(&mut app.whiteboard.doc.title)
-                    .desired_width(220.0),
-            )
-            .changed()
-        {
-            app.whiteboard.doc.dirty = true;
-        }
-        if let Some(p) = &app.whiteboard.doc.file_path {
-            ui.label(
-                egui::RichText::new(format!("{}", p.display()))
-                    .small()
-                    .color(egui::Color32::GRAY),
-            );
-        } else {
-            ui.label(
-                egui::RichText::new(tr(
-                    zh,
-                    "(Unsaved — standard .md readable in Obsidian / VS Code / Notepad)",
-                    "（未保存 — 标准 .md 格式，可用 Obsidian / VS Code / 记事本直接读写）",
-                ))
-                .small()
-                .color(egui::Color32::GRAY),
+    match app.whiteboard.view_mode {
+        WhiteboardViewMode::Document => {
+            draw_freeform_document_mode(
+                &mut app.whiteboard,
+                &prefs_snapshot,
+                ui,
+                dark,
+                zh,
+                &mut actions,
             );
         }
-        if app.whiteboard.connect_mode {
-            ui.separator();
-            let tip = if let Some(src) = &app.whiteboard.connect_source_id {
-                format!(
-                    "{} [{}]",
-                    tr(
-                        zh,
-                        "Click target card to finish link from",
-                        "请点击目标卡片完成连线，起点:"
-                    ),
-                    src
-                )
-            } else {
-                tr(
-                    zh,
-                    "Click source card to start an edge (right-click to cancel)",
-                    "请点击起点卡片开始连线（右键取消）",
-                )
-                .to_string()
-            };
-            ui.colored_label(egui::Color32::from_rgb(210, 120, 20), tip);
-        }
-    });
-
-    ui.separator();
-
-    // -----------------------------------------------------------------------
-    // Split Canvas (Left/Center) + Inspector (Right)
-    // -----------------------------------------------------------------------
-    let total_avail = ui.available_size();
-    let inspector_w = if app.whiteboard.show_inspector && total_avail.x > 680.0 {
-        380.0_f32
-    } else if app.whiteboard.show_inspector {
-        (total_avail.x * 0.42).max(260.0)
-    } else {
-        0.0
-    };
-    let canvas_w = (total_avail.x - inspector_w - if inspector_w > 0.0 { 10.0 } else { 0.0 }).max(240.0);
-    let canvas_h = total_avail.y.max(360.0);
-
-    ui.horizontal_top(|ui| {
-        // Left: Native egui::Painter Infinite Canvas
-        draw_canvas(
-            &mut app.whiteboard,
-            &prefs_snapshot,
-            ui,
-            egui::vec2(canvas_w, canvas_h),
-            dark,
-            zh,
-        );
-
-        // Right: Selected Card Inspector & Quick Actions
-        if inspector_w > 0.0 {
-            ui.separator();
-            ui.allocate_ui_with_layout(
-                egui::vec2(inspector_w - 6.0, canvas_h),
-                egui::Layout::top_down(egui::Align::LEFT),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("whiteboard_inspector_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            draw_inspector(
-                                &mut app.whiteboard,
-                                &prefs_snapshot,
-                                ui,
+        WhiteboardViewMode::Canvas => {
+            // Secondary compact board-title & file-path strip
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(tr(zh, "Board:", "白板标题:")).small());
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.whiteboard.doc.title)
+                            .desired_width(220.0),
+                    )
+                    .changed()
+                {
+                    app.whiteboard.doc.dirty = true;
+                }
+                if let Some(p) = &app.whiteboard.doc.file_path {
+                    ui.label(
+                        egui::RichText::new(format!("{}", p.display()))
+                            .small()
+                            .color(egui::Color32::GRAY),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(tr(
+                            zh,
+                            "(Unsaved — standard .md readable in Obsidian / VS Code / Notepad)",
+                            "（未保存 — 标准 .md 格式，可用 Obsidian / VS Code / 记事本直接读写）",
+                        ))
+                        .small()
+                        .color(egui::Color32::GRAY),
+                    );
+                }
+                if app.whiteboard.connect_mode {
+                    ui.separator();
+                    let tip = if let Some(src) = &app.whiteboard.connect_source_id {
+                        format!(
+                            "{} [{}]",
+                            tr(
                                 zh,
-                                &mut actions,
-                            );
-                        });
-                },
-            );
-        }
-    });
+                                "Click target card to finish link from",
+                                "请点击目标卡片完成连线，起点:"
+                            ),
+                            src
+                        )
+                    } else {
+                        tr(
+                            zh,
+                            "Click source card to start an edge (right-click to cancel)",
+                            "请点击起点卡片开始连线（右键取消）",
+                        )
+                        .to_string()
+                    };
+                    ui.colored_label(egui::Color32::from_rgb(210, 120, 20), tip);
+                }
+            });
 
-    // Live Raw Markdown bidirectional editor window
-    draw_raw_md_window(&mut app.whiteboard, ctx, zh, &mut actions);
+            ui.separator();
+
+            // -----------------------------------------------------------------------
+            // Split Canvas (Left/Center) + Inspector (Right)
+            // -----------------------------------------------------------------------
+            let total_avail = ui.available_size();
+            let inspector_w = if app.whiteboard.show_inspector && total_avail.x > 680.0 {
+                380.0_f32
+            } else if app.whiteboard.show_inspector {
+                (total_avail.x * 0.42).max(260.0)
+            } else {
+                0.0
+            };
+            let canvas_w =
+                (total_avail.x - inspector_w - if inspector_w > 0.0 { 10.0 } else { 0.0 })
+                    .max(240.0);
+            let canvas_h = total_avail.y.max(360.0);
+
+            ui.horizontal_top(|ui| {
+                // Left: Native egui::Painter Infinite Canvas
+                draw_canvas(
+                    &mut app.whiteboard,
+                    &prefs_snapshot,
+                    ui,
+                    egui::vec2(canvas_w, canvas_h),
+                    dark,
+                    zh,
+                );
+
+                // Right: Selected Card Inspector & Quick Actions
+                if inspector_w > 0.0 {
+                    ui.separator();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(inspector_w - 6.0, canvas_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("whiteboard_inspector_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    draw_inspector(
+                                        &mut app.whiteboard,
+                                        &prefs_snapshot,
+                                        ui,
+                                        zh,
+                                        &mut actions,
+                                    );
+                                });
+                        },
+                    );
+                }
+            });
+
+            // Live Raw Markdown bidirectional editor window
+            draw_raw_md_window(&mut app.whiteboard, ctx, zh, &mut actions);
+        }
+    }
 
     // Execute cross-module actions cleanly outside UI borrow scopes
     for act in actions {
@@ -1808,24 +2088,50 @@ fn execute_action(app: &mut PrimerManApp, ctx: &egui::Context, action: Whiteboar
         WhiteboardAction::ImportActiveSeq => {
             if let Some(doc) = app.active_doc().cloned() {
                 if let Some(dna) = doc.active_dna() {
-                    let id = app.whiteboard.doc.alloc_card_id();
-                    let offset = (app.whiteboard.doc.cards.len() as f32 * 28.0) % 240.0;
-                    let mut card = WhiteboardCard::new(
-                        id.clone(),
-                        CardKind::Sequence,
-                        doc.name.clone(),
-                        80.0 + offset,
-                        80.0 + offset,
-                    );
-                    card.sequence = dna;
-                    card.body = doc.header;
-                    app.whiteboard.doc.cards.push(card);
-                    app.whiteboard.doc.dirty = true;
-                    app.whiteboard.selected_card_id = Some(id);
-                    app.set_status(
-                        format!("Imported '{}' into Whiteboard.", doc.name),
-                        false,
-                    );
+                    match app.whiteboard.view_mode {
+                        WhiteboardViewMode::Document => {
+                            let rc = reverse_complement(&dna);
+                            if !app.whiteboard.freeform_md.is_empty()
+                                && !app.whiteboard.freeform_md.ends_with('\n')
+                            {
+                                app.whiteboard.freeform_md.push('\n');
+                            }
+                            app.whiteboard.freeform_md.push_str(&format!(
+                                "\n### 序列：{}\n\n```dna\n{}\n# 5'->3' RC: {}\n```\n",
+                                doc.name, dna, rc
+                            ));
+                            app.whiteboard.freeform_dirty = true;
+                            app.set_status(
+                                format!(
+                                    "{} '{}' ({} bp)",
+                                    tr(zh, "Inserted sequence into Markdown note:", "已将序列插入 Markdown 文档:"),
+                                    doc.name,
+                                    dna.len()
+                                ),
+                                false,
+                            );
+                        }
+                        WhiteboardViewMode::Canvas => {
+                            let id = app.whiteboard.doc.alloc_card_id();
+                            let offset = (app.whiteboard.doc.cards.len() as f32 * 28.0) % 240.0;
+                            let mut card = WhiteboardCard::new(
+                                id.clone(),
+                                CardKind::Sequence,
+                                doc.name.clone(),
+                                80.0 + offset,
+                                80.0 + offset,
+                            );
+                            card.sequence = dna;
+                            card.body = doc.header;
+                            app.whiteboard.doc.cards.push(card);
+                            app.whiteboard.doc.dirty = true;
+                            app.whiteboard.selected_card_id = Some(id);
+                            app.set_status(
+                                format!("Imported '{}' into Whiteboard.", doc.name),
+                                false,
+                            );
+                        }
+                    }
                 } else {
                     app.set_status(
                         tr(
@@ -1840,50 +2146,222 @@ fn execute_action(app: &mut PrimerManApp, ctx: &egui::Context, action: Whiteboar
         }
         WhiteboardAction::ImportCurrentPair => {
             if let Some(pair) = app.current_pair.clone() {
-                let offset = (app.whiteboard.doc.cards.len() as f32 * 24.0) % 180.0;
-                let sid = app.whiteboard.doc.alloc_card_id();
-                let mut scard = WhiteboardCard::new(
-                    sid.clone(),
-                    CardKind::Primer,
-                    format!("Sense_{}", pair.sense.seq_no),
-                    60.0 + offset,
-                    60.0 + offset,
-                );
-                scard.strand = Some(PrimerStrand::Sense);
-                scard.sequence = pair.sense.sequence.clone();
-                scard.annotation.purpose = "Sense primer (from Primer Design)".to_string();
-                scard.annotation.annealing_temp = format!("{:.1} °C", pair.ta_opt);
-                app.whiteboard.doc.cards.push(scard);
+                let tpl_name = app
+                    .active_doc()
+                    .map(|d| d.name.clone())
+                    .unwrap_or_else(|| "Template".to_string());
+                let (s_start, s_end) = pair.sense.template_span();
+                let (a_start, a_end) = pair.antisense.template_span();
+                let amplicon_seq: String = app
+                    .active_doc()
+                    .and_then(|d| d.active_dna())
+                    .and_then(|dna| {
+                        let lo = s_start.min(a_start);
+                        let hi = s_end.max(a_end);
+                        if lo <= hi && hi < dna.len() {
+                            Some(dna[lo..=hi].to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                let effective_len = if pair.product_length > 0 {
+                    pair.product_length
+                } else {
+                    amplicon_seq.len()
+                };
+                let amp_metrics = if !amplicon_seq.is_empty() {
+                    Some(compute_live_metrics(&amplicon_seq, &app.prefs))
+                } else {
+                    None
+                };
+                let range_label = format!("{}..{}", pair.sense.seq_no, pair.antisense.seq_no);
 
-                let aid = app.whiteboard.doc.alloc_card_id();
-                let mut acard = WhiteboardCard::new(
-                    aid.clone(),
-                    CardKind::Primer,
-                    format!("AntiSense_{}", pair.antisense.seq_no),
-                    430.0 + offset,
-                    60.0 + offset,
-                );
-                acard.strand = Some(PrimerStrand::AntiSense);
-                acard.color_tag = CardColor::Purple;
-                acard.sequence = pair.antisense.sequence.clone();
-                acard.annotation.purpose = "Anti-sense primer (from Primer Design)".to_string();
-                acard.annotation.annealing_temp = format!("{:.1} °C", pair.ta_opt);
-                app.whiteboard.doc.cards.push(acard);
+                match app.whiteboard.view_mode {
+                    WhiteboardViewMode::Document => {
+                        let s_rc = reverse_complement(&pair.sense.sequence);
+                        let a_rc = reverse_complement(&pair.antisense.sequence);
+                        if !app.whiteboard.freeform_md.is_empty()
+                            && !app.whiteboard.freeform_md.ends_with('\n')
+                        {
+                            app.whiteboard.freeform_md.push('\n');
+                        }
+                        let amp_gc_str = amp_metrics
+                            .map(|m| format!(" | 产物 GC: {:.1}%", m.gc_percent))
+                            .unwrap_or_default();
+                        let amp_block = if !amplicon_seq.is_empty() {
+                            if amplicon_seq.len() <= 4000 {
+                                format!(
+                                    "\n#### 扩增产物序列（{} bp | 模板: {} | 位置: {}）\n```dna\n{}\n```\n",
+                                    effective_len, tpl_name, range_label, amplicon_seq
+                                )
+                            } else {
+                                format!(
+                                    "\n> **扩增产物摘要**: {} bp（序列较长，仅展示 5'/3' 末端各 30 bp：`{}...{}`）\n",
+                                    effective_len,
+                                    &amplicon_seq[..30],
+                                    &amplicon_seq[amplicon_seq.len() - 30..]
+                                )
+                            }
+                        } else {
+                            String::new()
+                        };
+                        app.whiteboard.freeform_md.push_str(&format!(
+                            "\n### 引物对记录 — 产物大小: {} bp（模板: {} | {}）\n\n\
+                             > **PCR 产物大小**: **{} bp** | **退火温度 Ta**: {:.1} °C | **产物 Tm**: {:.1} °C{} | **评分**: {:.1}\n\n\
+                             - 正向引物 Sense_{} ({} nt, Tm {:.1} °C): =={}==<!-- @note(yellow): Sense 引物 | 产物大小: {} bp ({}) | Ta {:.1} °C -->\n\
+                             > **5'→3' 反向互补 (RC)**: `{}`\n\
+                             - 反向引物 AntiSense_{} ({} nt, Tm {:.1} °C): =={}==<!-- @note(purple): Anti-sense 引物 | 产物大小: {} bp ({}) | Ta {:.1} °C -->\n\
+                             > **5'→3' 反向互补 (RC)**: `{}`\n{}",
+                            effective_len,
+                            tpl_name,
+                            range_label,
+                            effective_len,
+                            pair.ta_opt,
+                            pair.product_tm,
+                            amp_gc_str,
+                            pair.pair_rating,
+                            pair.sense.seq_no,
+                            pair.sense.length,
+                            pair.sense.tm,
+                            pair.sense.sequence,
+                            effective_len,
+                            range_label,
+                            pair.ta_opt,
+                            s_rc,
+                            pair.antisense.seq_no,
+                            pair.antisense.length,
+                            pair.antisense.tm,
+                            pair.antisense.sequence,
+                            effective_len,
+                            range_label,
+                            pair.ta_opt,
+                            a_rc,
+                            amp_block,
+                        ));
+                        app.whiteboard.freeform_dirty = true;
+                        app.set_status(
+                            format!(
+                                "{} ({} bp, Ta {:.1} °C)",
+                                tr(
+                                    zh,
+                                    "Inserted primer pair & product size into Markdown note",
+                                    "已将当前引物对及产物大小插入 Markdown 文档"
+                                ),
+                                effective_len,
+                                pair.ta_opt
+                            ),
+                            false,
+                        );
+                    }
+                    WhiteboardViewMode::Canvas => {
+                        let offset = (app.whiteboard.doc.cards.len() as f32 * 24.0) % 180.0;
+                        let sid = app.whiteboard.doc.alloc_card_id();
+                        let mut scard = WhiteboardCard::new(
+                            sid.clone(),
+                            CardKind::Primer,
+                            format!("Sense_{} ({} bp)", pair.sense.seq_no, effective_len),
+                            60.0 + offset,
+                            60.0 + offset,
+                        );
+                        scard.strand = Some(PrimerStrand::Sense);
+                        scard.sequence = pair.sense.sequence.clone();
+                        scard.annotation.purpose = format!(
+                            "Sense 引物 | 产物大小: {} bp ({})",
+                            effective_len, range_label
+                        );
+                        scard.annotation.annealing_temp = format!("{:.1} °C", pair.ta_opt);
+                        scard.body = format!(
+                            "模板: {}\n产物大小: {} bp | 产物 Tm: {:.1} °C | 范围: {}",
+                            tpl_name, effective_len, pair.product_tm, range_label
+                        );
+                        app.whiteboard.doc.cards.push(scard);
 
-                app.whiteboard.doc.add_edge(
-                    sid.clone(),
-                    aid,
-                    format!("{} bp | Ta {:.1}°C", pair.product_length, pair.ta_opt),
-                );
-                app.whiteboard.selected_card_id = Some(sid);
-                app.set_status(
-                    tr(
-                        zh,
-                        "Imported current primer pair into Whiteboard.",
-                        "已将当前引物对导入白板并自动连线。",
-                    ),
-                    false,
-                );
+                        let aid = app.whiteboard.doc.alloc_card_id();
+                        let mut acard = WhiteboardCard::new(
+                            aid.clone(),
+                            CardKind::Primer,
+                            format!("AntiSense_{} ({} bp)", pair.antisense.seq_no, effective_len),
+                            430.0 + offset,
+                            60.0 + offset,
+                        );
+                        acard.strand = Some(PrimerStrand::AntiSense);
+                        acard.color_tag = CardColor::Purple;
+                        acard.sequence = pair.antisense.sequence.clone();
+                        acard.annotation.purpose = format!(
+                            "Anti-sense 引物 | 产物大小: {} bp ({})",
+                            effective_len, range_label
+                        );
+                        acard.annotation.annealing_temp = format!("{:.1} °C", pair.ta_opt);
+                        acard.body = format!(
+                            "模板: {}\n产物大小: {} bp | 产物 Tm: {:.1} °C | 范围: {}",
+                            tpl_name, effective_len, pair.product_tm, range_label
+                        );
+                        app.whiteboard.doc.cards.push(acard);
+
+                        // Spawn 3rd linked Amplicon sequence card displaying extracted PCR product & live metrics
+                        let ampid = app.whiteboard.doc.alloc_card_id();
+                        let mut amp_card = WhiteboardCard::new(
+                            ampid.clone(),
+                            CardKind::Sequence,
+                            format!("扩增产物 {} bp ({})", effective_len, tpl_name),
+                            230.0 + offset,
+                            330.0 + offset,
+                        );
+                        amp_card.color_tag = CardColor::Green;
+                        amp_card.sequence = amplicon_seq.clone();
+                        amp_card.annotation.purpose = format!(
+                            "PCR Amplicon | 产物大小: {} bp ({})",
+                            effective_len, range_label
+                        );
+                        amp_card.annotation.annealing_temp = format!("{:.1} °C", pair.ta_opt);
+                        let gc_info = amp_metrics
+                            .map(|m| format!(" | GC: {:.1}%", m.gc_percent))
+                            .unwrap_or_default();
+                        amp_card.body = format!(
+                            "模板: {} ({})\n预期产物大小: {} bp | 产物 Tm: {:.1} °C{} | 退火温度 Ta: {:.1} °C\n引物对: Sense_{} + AntiSense_{}",
+                            tpl_name,
+                            range_label,
+                            effective_len,
+                            pair.product_tm,
+                            gc_info,
+                            pair.ta_opt,
+                            pair.sense.seq_no,
+                            pair.antisense.seq_no,
+                        );
+                        app.whiteboard.doc.cards.push(amp_card);
+
+                        app.whiteboard.doc.add_edge(
+                            sid.clone(),
+                            aid.clone(),
+                            format!("产物 {} bp | Ta {:.1}°C", effective_len, pair.ta_opt),
+                        );
+                        app.whiteboard.doc.add_edge(
+                            sid.clone(),
+                            ampid.clone(),
+                            format!("5' 正向扩增 ({} bp)", effective_len),
+                        );
+                        app.whiteboard.doc.add_edge(
+                            aid,
+                            ampid,
+                            format!("3' 反向扩增 ({} bp)", effective_len),
+                        );
+                        app.whiteboard.selected_card_id = Some(sid);
+                        app.set_status(
+                            format!(
+                                "{} ({} bp, Ta {:.1} °C)",
+                                tr(
+                                    zh,
+                                    "Imported primer pair + Amplicon card into Whiteboard",
+                                    "已将引物对及扩增产物卡片导入白板并自动连线"
+                                ),
+                                effective_len,
+                                pair.ta_opt
+                            ),
+                            false,
+                        );
+                    }
+                }
             } else {
                 app.set_status(
                     tr(
@@ -2236,3 +2714,1595 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         taken
     }
 }
+
+// ---------------------------------------------------------------------------
+// Freeform Markdown Document Mode (Normal .md Writing, Highlighting & RC Below)
+// ---------------------------------------------------------------------------
+
+enum DocEditOp {
+    InsertRcByQuery { seq: String, include_comp: bool },
+    RemoveAnnotation(usize),
+}
+
+fn highlight_palette(
+    c: HighlightColor,
+    dark: bool,
+) -> (egui::Color32, egui::Color32, egui::Color32) {
+    // Returns (swatch_accent, bg_fill, fg_text)
+    match c {
+        HighlightColor::Yellow => (
+            egui::Color32::from_rgb(228, 175, 28),
+            if dark {
+                egui::Color32::from_rgb(92, 74, 22)
+            } else {
+                egui::Color32::from_rgb(255, 243, 176)
+            },
+            if dark {
+                egui::Color32::from_rgb(255, 246, 205)
+            } else {
+                egui::Color32::from_rgb(56, 42, 4)
+            },
+        ),
+        HighlightColor::Green => (
+            egui::Color32::from_rgb(46, 168, 102),
+            if dark {
+                egui::Color32::from_rgb(24, 78, 52)
+            } else {
+                egui::Color32::from_rgb(212, 247, 226)
+            },
+            if dark {
+                egui::Color32::from_rgb(210, 250, 226)
+            } else {
+                egui::Color32::from_rgb(14, 62, 36)
+            },
+        ),
+        HighlightColor::Blue => (
+            egui::Color32::from_rgb(52, 132, 232),
+            if dark {
+                egui::Color32::from_rgb(26, 62, 104)
+            } else {
+                egui::Color32::from_rgb(214, 234, 255)
+            },
+            if dark {
+                egui::Color32::from_rgb(216, 236, 255)
+            } else {
+                egui::Color32::from_rgb(16, 48, 92)
+            },
+        ),
+        HighlightColor::Red => (
+            egui::Color32::from_rgb(220, 74, 72),
+            if dark {
+                egui::Color32::from_rgb(98, 34, 36)
+            } else {
+                egui::Color32::from_rgb(255, 220, 220)
+            },
+            if dark {
+                egui::Color32::from_rgb(255, 224, 224)
+            } else {
+                egui::Color32::from_rgb(98, 18, 18)
+            },
+        ),
+        HighlightColor::Purple => (
+            egui::Color32::from_rgb(154, 92, 224),
+            if dark {
+                egui::Color32::from_rgb(68, 38, 98)
+            } else {
+                egui::Color32::from_rgb(236, 220, 255)
+            },
+            if dark {
+                egui::Color32::from_rgb(236, 222, 255)
+            } else {
+                egui::Color32::from_rgb(64, 22, 104)
+            },
+        ),
+    }
+}
+
+fn build_colored_dna_job(seq: &str, dark: bool, font_size: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::monospace(font_size);
+    for ch in seq.chars() {
+        let color = if ch.is_ascii_alphabetic() {
+            base_color(ch.to_ascii_uppercase(), dark)
+        } else if dark {
+            egui::Color32::from_rgb(185, 195, 210)
+        } else {
+            egui::Color32::from_rgb(95, 105, 120)
+        };
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        job.append(
+            s,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+
+fn build_spans_layout_job(
+    spans: &[InlineSpan],
+    dark: bool,
+    font_size: f32,
+    bold_base: bool,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let base_fg = if dark {
+        egui::Color32::from_rgb(228, 234, 244)
+    } else {
+        egui::Color32::from_rgb(32, 40, 52)
+    };
+    let code_bg = if dark {
+        egui::Color32::from_rgb(44, 52, 66)
+    } else {
+        egui::Color32::from_rgb(236, 240, 246)
+    };
+    let code_fg = if dark {
+        egui::Color32::from_rgb(138, 212, 255)
+    } else {
+        egui::Color32::from_rgb(20, 88, 152)
+    };
+
+    for sp in spans {
+        match sp {
+            InlineSpan::Plain(t) => {
+                job.append(
+                    t,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(if bold_base {
+                            font_size + 0.5
+                        } else {
+                            font_size
+                        }),
+                        color: base_fg,
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Bold(t) => {
+                job.append(
+                    t,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(font_size + 0.8),
+                        color: if dark {
+                            egui::Color32::WHITE
+                        } else {
+                            egui::Color32::from_rgb(16, 22, 32)
+                        },
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Italic(t) => {
+                job.append(
+                    t,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(font_size),
+                        color: if dark {
+                            egui::Color32::from_rgb(186, 198, 218)
+                        } else {
+                            egui::Color32::from_rgb(76, 86, 102)
+                        },
+                        italics: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Code(t) => {
+                job.append(
+                    &format!(" {} ", t),
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::monospace((font_size - 1.0).max(11.0)),
+                        color: code_fg,
+                        background: code_bg,
+                        ..Default::default()
+                    },
+                );
+            }
+            InlineSpan::Highlight {
+                text,
+                color,
+                note,
+                index,
+            } => {
+                let (accent, bg, fg) = highlight_palette(*color, dark);
+                let is_dna = looks_like_dna_fragment(text);
+                job.append(
+                    &format!(" {} ", text),
+                    0.0,
+                    egui::TextFormat {
+                        font_id: if is_dna {
+                            egui::FontId::monospace((font_size - 0.5).max(11.5))
+                        } else {
+                            egui::FontId::proportional(font_size)
+                        },
+                        color: fg,
+                        background: bg,
+                        ..Default::default()
+                    },
+                );
+                let badge = if let Some(n) = note {
+                    format!(" [#{} {}] ", index, truncate_chars(n, 28))
+                } else {
+                    format!(" [#{}] ", index)
+                };
+                job.append(
+                    &badge,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional((font_size - 2.5).max(10.0)),
+                        color: accent,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    job
+}
+
+fn draw_freeform_document_mode(
+    wb: &mut WhiteboardState,
+    prefs: &crate::model::preferences::Preferences,
+    ui: &mut egui::Ui,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+) {
+    // -----------------------------------------------------------------------
+    // Secondary Bar: Highlight Color, Annotation Note, Reverse Complement Below & Quick Snippets
+    // -----------------------------------------------------------------------
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(tr(zh, "Highlight:", "加亮色:")).small().strong());
+        for &hc in HighlightColor::ALL {
+            let (accent, bg, fg) = highlight_palette(hc, dark);
+            let selected = wb.active_highlight_color == hc;
+            let btn = egui::Button::new(
+                egui::RichText::new(format!("● {}", hc.label(zh)))
+                    .small()
+                    .color(if selected { fg } else { accent }),
+            )
+            .fill(if selected { bg } else { egui::Color32::TRANSPARENT })
+            .stroke(egui::Stroke::new(
+                if selected { 1.5_f32 } else { 1.0_f32 },
+                accent,
+            ));
+            if ui.add(btn).clicked() {
+                wb.active_highlight_color = hc;
+            }
+        }
+
+        ui.add(
+            egui::TextEdit::singleline(&mut wb.pending_note_text)
+                .desired_width(185.0)
+                .hint_text(tr(
+                    zh,
+                    "Annotation note (optional)...",
+                    "批注说明（可选，如 Ta 58°C / 突变）...",
+                )),
+        );
+
+        let has_sel = wb
+            .freeform_sel_range
+            .map(|(s, e)| s != e)
+            .unwrap_or(false);
+
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(
+                    egui::RichText::new(tr(zh, "🖍 Highlight & Note", "🖍 加亮批注")).strong(),
+                ),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Wrap selected Markdown text in ==text==<!-- @note(color): ... --> (Obsidian compatible)",
+                "为选中的文本添加标准 Markdown 加亮批注 ==文本==<!-- @note(颜色): 说明 -->",
+            ))
+            .clicked()
+        {
+            if let Some((s, e)) = wb.freeform_sel_range {
+                let updated = apply_highlight_annotation(
+                    &wb.freeform_md,
+                    s,
+                    e,
+                    wb.active_highlight_color,
+                    &wb.pending_note_text,
+                );
+                if updated != wb.freeform_md {
+                    wb.freeform_md = updated;
+                    wb.freeform_dirty = true;
+                    wb.pending_note_text.clear();
+                    wb.freeform_sel_range = None;
+                    actions.push(WhiteboardAction::Status(
+                        tr(zh, "Applied highlight annotation.", "已添加加亮批注。").to_string(),
+                        false,
+                    ));
+                }
+            }
+        }
+
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(tr(zh, "🧹 Unhighlight", "🧹 去加亮")),
+            )
+            .clicked()
+        {
+            if let Some((s, e)) = wb.freeform_sel_range {
+                let updated = strip_highlight_in_range(&wb.freeform_md, s, e);
+                if updated != wb.freeform_md {
+                    wb.freeform_md = updated;
+                    wb.freeform_dirty = true;
+                    wb.freeform_sel_range = None;
+                    actions.push(WhiteboardAction::Status(
+                        tr(zh, "Removed highlight in selection.", "已移除选中区域的加亮标记。")
+                            .to_string(),
+                        false,
+                    ));
+                }
+            }
+        }
+
+        ui.separator();
+
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(
+                    egui::RichText::new(tr(zh, "🔁 RC Below ↓", "🔁 反向互补 ↓（下方插入）"))
+                        .strong(),
+                ),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Compute 5'->3' reverse complement of selected DNA and insert directly below (keeps original sequence)",
+                "计算选中序列的 5'→3' 反向互补并直接插入到原序列下方（保留原序列不覆盖）",
+            ))
+            .clicked()
+        {
+            if let Some((s, e)) = wb.freeform_sel_range {
+                match insert_rc_below_range(&wb.freeform_md, s, e, false, prefs) {
+                    Ok((updated, rc)) => {
+                        wb.freeform_md = updated;
+                        wb.freeform_dirty = true;
+                        actions.push(WhiteboardAction::Status(
+                            format!(
+                                "{}: {} ({} bp)",
+                                tr(zh, "Inserted RC below", "已在下方插入反向互补"),
+                                truncate_chars(&rc, 28),
+                                rc.len()
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => actions.push(WhiteboardAction::Status(err, true)),
+                }
+            }
+        }
+
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(tr(zh, "🧬 Comp+RC ↓", "🧬 互补+RC ↓")),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Insert aligned 3'<-5' complement AND 5'->3' reverse complement directly below",
+                "在原序列下方同时插入 3'←5' 互补链与 5'→3' 反向互补序列",
+            ))
+            .clicked()
+        {
+            if let Some((s, e)) = wb.freeform_sel_range {
+                match insert_rc_below_range(&wb.freeform_md, s, e, true, prefs) {
+                    Ok((updated, rc)) => {
+                        wb.freeform_md = updated;
+                        wb.freeform_dirty = true;
+                        actions.push(WhiteboardAction::Status(
+                            format!(
+                                "{}: {} ({} bp)",
+                                tr(
+                                    zh,
+                                    "Inserted Comp + RC below",
+                                    "已在下方插入互补链与反向互补"
+                                ),
+                                truncate_chars(&rc, 24),
+                                rc.len()
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => actions.push(WhiteboardAction::Status(err, true)),
+                }
+            }
+        }
+
+        if ui
+            .add_enabled(
+                has_sel,
+                egui::Button::new(tr(zh, "⇄ In-place RC", "⇄ 原地RC")),
+            )
+            .on_hover_text(tr(
+                zh,
+                "Replace selected DNA in place with its reverse complement",
+                "将选中的 DNA 片段原地替换为反向互补序列",
+            ))
+            .clicked()
+        {
+            if let Some((s, e)) = wb.freeform_sel_range {
+                let frag = slice_char_range(&wb.freeform_md, s, e);
+                let rc = transform_dna_fragment(&frag, SeqTransformOp::ReverseComplement);
+                if !rc.is_empty() {
+                    wb.freeform_md = replace_char_range(&wb.freeform_md, s, e, &rc);
+                    wb.freeform_dirty = true;
+                    wb.freeform_sel_range = Some((s, s + rc.chars().count()));
+                    actions.push(WhiteboardAction::Status(
+                        tr(
+                            zh,
+                            "Replaced selection with Reverse Complement.",
+                            "已将选中序列原地替换为反向互补。",
+                        )
+                        .to_string(),
+                        false,
+                    ));
+                }
+            }
+        }
+
+        ui.separator();
+
+        if ui.small_button("+ H2").clicked() {
+            if !wb.freeform_md.is_empty() && !wb.freeform_md.ends_with('\n') {
+                wb.freeform_md.push('\n');
+            }
+            wb.freeform_md.push_str("\n## 新章节\n\n");
+            wb.freeform_dirty = true;
+        }
+        if ui
+            .small_button(tr(zh, "+ DNA Block", "+ DNA块"))
+            .clicked()
+        {
+            if !wb.freeform_md.is_empty() && !wb.freeform_md.ends_with('\n') {
+                wb.freeform_md.push('\n');
+            }
+            wb.freeform_md
+                .push_str("\n```dna\nATGAGCACTGAAAGCATGATCC\n```\n");
+            wb.freeform_dirty = true;
+        }
+        if ui
+            .small_button(tr(zh, "New Blank", "清空新建"))
+            .clicked()
+        {
+            wb.freeform_md = "# 实验笔记\n\n".to_string();
+            wb.freeform_path = None;
+            wb.freeform_dirty = true;
+            wb.freeform_sel_range = None;
+            wb.active_annotation_index = None;
+        }
+        if ui.small_button(tr(zh, "Demo", "示例")).clicked() {
+            wb.freeform_md = demo_freeform_markdown();
+            wb.freeform_path = None;
+            wb.freeform_dirty = false;
+            wb.freeform_sel_range = None;
+            wb.active_annotation_index = None;
+        }
+    });
+
+    // File path & document stats strip
+    ui.horizontal(|ui| {
+        if let Some(p) = &wb.freeform_path {
+            ui.label(
+                egui::RichText::new(format!("📄 {}", p.display()))
+                    .small()
+                    .color(egui::Color32::GRAY),
+            );
+        } else {
+            ui.label(
+                egui::RichText::new(tr(
+                    zh,
+                    "📄 Unsaved freeform .md (pure Markdown, zero forced card metadata — Obsidian / VS Code compatible)",
+                    "📄 未保存自由 Markdown 文档（纯文本 .md，不生成卡片注释，兼容 Obsidian / VS Code / 记事本）",
+                ))
+                .small()
+                .color(egui::Color32::GRAY),
+            );
+        }
+        ui.separator();
+        let line_cnt = wb.freeform_md.lines().count();
+        let ann_cnt = extract_annotations(&wb.freeform_md).len();
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {} · {} {}",
+                line_cnt,
+                tr(zh, "lines", "行"),
+                ann_cnt,
+                tr(zh, "highlights", "处批注"),
+            ))
+            .small()
+            .color(egui::Color32::GRAY),
+        );
+    });
+
+    ui.separator();
+
+    // -----------------------------------------------------------------------
+    // Main Document Split Area: Editor | Rich Preview | Optional Annotations Drawer
+    // -----------------------------------------------------------------------
+    let total_avail = ui.available_size();
+    let total_h = total_avail.y.max(360.0);
+    let drawer_w = if wb.show_annotations_drawer && total_avail.x > 840.0 {
+        265.0_f32
+    } else {
+        0.0
+    };
+    let main_w = (total_avail.x - drawer_w - if drawer_w > 0.0 { 10.0 } else { 0.0 }).max(320.0);
+
+    let mut deferred_edits: Vec<DocEditOp> = Vec::new();
+
+    ui.horizontal_top(|ui| {
+        match wb.doc_layout {
+            DocPaneLayout::EditOnly => {
+                draw_freeform_editor(wb, prefs, ui, egui::vec2(main_w, total_h), dark, zh, actions);
+            }
+            DocPaneLayout::PreviewOnly => {
+                draw_freeform_preview(
+                    wb,
+                    prefs,
+                    ui,
+                    egui::vec2(main_w, total_h),
+                    dark,
+                    zh,
+                    actions,
+                    &mut deferred_edits,
+                );
+            }
+            DocPaneLayout::Split => {
+                let editor_w = (main_w * 0.47).max(220.0);
+                let preview_w = (main_w - editor_w - 10.0).max(220.0);
+                draw_freeform_editor(
+                    wb,
+                    prefs,
+                    ui,
+                    egui::vec2(editor_w, total_h),
+                    dark,
+                    zh,
+                    actions,
+                );
+                ui.separator();
+                draw_freeform_preview(
+                    wb,
+                    prefs,
+                    ui,
+                    egui::vec2(preview_w, total_h),
+                    dark,
+                    zh,
+                    actions,
+                    &mut deferred_edits,
+                );
+            }
+        }
+
+        if drawer_w > 0.0 {
+            ui.separator();
+            draw_annotations_drawer(
+                wb,
+                prefs,
+                ui,
+                egui::vec2(drawer_w - 6.0, total_h),
+                dark,
+                zh,
+                actions,
+                &mut deferred_edits,
+            );
+        }
+    });
+
+    // Apply deferred Markdown edits cleanly outside preview/drawer borrows
+    for edit in deferred_edits {
+        match edit {
+            DocEditOp::InsertRcByQuery { seq, include_comp } => {
+                match insert_rc_below_query(&wb.freeform_md, &seq, include_comp, prefs) {
+                    Ok((updated, rc)) => {
+                        wb.freeform_md = updated;
+                        wb.freeform_dirty = true;
+                        actions.push(WhiteboardAction::Status(
+                            format!(
+                                "{}: {} ({} bp)",
+                                tr(zh, "Inserted RC into .md below sequence", "已将反向互补写入 .md 序列下方"),
+                                truncate_chars(&rc, 28),
+                                rc.len()
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(e) => actions.push(WhiteboardAction::Status(e, true)),
+                }
+            }
+            DocEditOp::RemoveAnnotation(idx) => {
+                let updated = remove_annotation_by_index(&wb.freeform_md, idx);
+                if updated != wb.freeform_md {
+                    wb.freeform_md = updated;
+                    wb.freeform_dirty = true;
+                    if wb.active_annotation_index == Some(idx) {
+                        wb.active_annotation_index = None;
+                    }
+                    actions.push(WhiteboardAction::Status(
+                        format!(
+                            "{} #{}",
+                            tr(zh, "Removed highlight annotation", "已移除加亮批注"),
+                            idx
+                        ),
+                        false,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn draw_freeform_editor(
+    wb: &mut WhiteboardState,
+    prefs: &crate::model::preferences::Preferences,
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+) {
+    // Check if there is a remembered DNA selection to reserve space for the live RC footer
+    let selected_text = wb
+        .freeform_sel_range
+        .filter(|(s, e)| s != e)
+        .map(|(s, e)| slice_char_range(&wb.freeform_md, s, e))
+        .unwrap_or_default();
+    let sel_dna = sanitize_dna(&selected_text);
+    let show_dna_footer = sel_dna.len() >= 2;
+    let footer_h = if show_dna_footer {
+        if wb.show_comp_strand_in_preview {
+            148.0_f32
+        } else {
+            126.0_f32
+        }
+    } else if !selected_text.is_empty() {
+        44.0_f32
+    } else {
+        26.0_f32
+    };
+    let editor_h = (size.y - footer_h - 10.0).max(160.0);
+
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(tr(zh, "✏ Markdown Editor", "✏ Markdown 编辑器"))
+                        .small()
+                        .strong(),
+                );
+                ui.label(
+                    egui::RichText::new(tr(
+                        zh,
+                        "(Select text to Highlight or Insert RC Below)",
+                        "（拖选文字或序列即可加亮批注 / 下方插入反向互补）",
+                    ))
+                    .small()
+                    .color(egui::Color32::GRAY),
+                );
+            });
+
+            egui::ScrollArea::vertical()
+                .id_salt("wb_freeform_editor_scroll")
+                .max_height(editor_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let output = egui::TextEdit::multiline(&mut wb.freeform_md)
+                        .id(egui::Id::new("wb_freeform_md_editor"))
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(26)
+                        .lock_focus(true)
+                        .show(ui);
+                    if output.response.changed() {
+                        wb.freeform_dirty = true;
+                    }
+                    if let Some(cr) = output.cursor_range {
+                        let r = cr.as_sorted_char_range();
+                        if r.start != r.end {
+                            wb.freeform_sel_range = Some((r.start, r.end));
+                        }
+                    }
+                });
+
+            ui.add_space(4.0);
+
+            // Live Selection DNA + Below-Sequence Reverse Complement Footer
+            if show_dna_footer {
+                let comp = complement_seq(&sel_dna);
+                let rc = reverse_complement(&sel_dna);
+                let m = compute_live_metrics(&sel_dna, prefs);
+                let bg = if dark {
+                    egui::Color32::from_rgb(26, 36, 48)
+                } else {
+                    egui::Color32::from_rgb(238, 247, 255)
+                };
+                let border = if dark {
+                    egui::Color32::from_rgb(56, 98, 146)
+                } else {
+                    egui::Color32::from_rgb(140, 185, 232)
+                };
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(egui::Stroke::new(1.0_f32, border))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "🧬 {} ({} bp | GC {:.1}% | {})",
+                                    tr(zh, "Selected DNA", "选中序列实时解析"),
+                                    m.length,
+                                    m.gc_percent,
+                                    match m.tm_santalucia {
+                                        Some(sl) => format!(
+                                            "Tm B:{:.1}°C / SL:{:.1}°C",
+                                            m.tm_breslauer, sl
+                                        ),
+                                        None => format!("Tm B:{:.1}°C", m.tm_breslauer),
+                                    }
+                                ))
+                                .small()
+                                .strong(),
+                            );
+                        });
+                        // Original 5'->3'
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("5'→3' 原序列:")
+                                    .small()
+                                    .monospace()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            ui.label(build_colored_dna_job(&truncate_chars(&sel_dna, 72), dark, 11.5));
+                        });
+                        // Optional 3'<-5' Comp directly below
+                        if wb.show_comp_strand_in_preview {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("3'←5' 互补链:")
+                                        .small()
+                                        .monospace()
+                                        .color(egui::Color32::GRAY),
+                                );
+                                ui.label(build_colored_dna_job(&truncate_chars(&comp, 72), dark, 11.5));
+                            });
+                        }
+                        // 5'->3' Reverse Complement directly below!
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("5'→3' 反向互补:")
+                                    .small()
+                                    .strong()
+                                    .monospace()
+                                    .color(if dark {
+                                        egui::Color32::from_rgb(108, 224, 188)
+                                    } else {
+                                        egui::Color32::from_rgb(12, 132, 98)
+                                    }),
+                            );
+                            ui.label(build_colored_dna_job(&truncate_chars(&rc, 72), dark, 11.5));
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button(tr(zh, "↓ Insert RC Below", "↓ 写入RC到下方"))
+                                .clicked()
+                            {
+                                if let Some((s, e)) = wb.freeform_sel_range {
+                                    if let Ok((updated, _)) = insert_rc_below_range(
+                                        &wb.freeform_md,
+                                        s,
+                                        e,
+                                        wb.show_comp_strand_in_preview,
+                                        prefs,
+                                    ) {
+                                        wb.freeform_md = updated;
+                                        wb.freeform_dirty = true;
+                                        actions.push(WhiteboardAction::Status(
+                                            tr(
+                                                zh,
+                                                "Inserted reverse complement below selected line.",
+                                                "已在选中序列下方插入反向互补。",
+                                            )
+                                            .to_string(),
+                                            false,
+                                        ));
+                                    }
+                                }
+                            }
+                            if ui.small_button(tr(zh, "📋 Copy RC", "📋 复制RC")).clicked() {
+                                actions.push(WhiteboardAction::CopyText(
+                                    rc.clone(),
+                                    format!("Copied 5'->3' RC ({} bp).", rc.len()),
+                                ));
+                            }
+                            if ui
+                                .small_button(tr(zh, "🎯 Primer Design", "🎯 引物设计"))
+                                .clicked()
+                            {
+                                actions.push(WhiteboardAction::SendToPrimerDesign {
+                                    name: "MD_Selection".to_string(),
+                                    seq: sel_dna.clone(),
+                                    strand: PrimerStrand::Sense,
+                                    is_template: sel_dna.len() > 70,
+                                });
+                            }
+                            if ui
+                                .small_button(tr(zh, "🌀 Zuker Fold", "🌀 Zuker折叠"))
+                                .clicked()
+                            {
+                                actions.push(WhiteboardAction::SendToZukerFold {
+                                    name: "MD_Selection".to_string(),
+                                    seq: sel_dna.clone(),
+                                    partner_seq: Some(rc.clone()),
+                                });
+                            }
+                            if ui
+                                .small_button(tr(zh, "📁 Seq Manager", "📁 序列管理"))
+                                .clicked()
+                            {
+                                actions.push(WhiteboardAction::SendToSeqManager {
+                                    name: "MD_Selection".to_string(),
+                                    desc: "Selected from Markdown Note".to_string(),
+                                    seq: sel_dna.clone(),
+                                });
+                            }
+                            if ui
+                                .small_button(tr(zh, "💾 Primer DB", "💾 存入引物库"))
+                                .clicked()
+                            {
+                                actions.push(WhiteboardAction::SendToPrimerDb {
+                                    name: format!("MD_Primer_{}bp", sel_dna.len()),
+                                    strand: PrimerStrand::Sense,
+                                    seq: sel_dna.clone(),
+                                    notes: "Saved from Markdown Note".to_string(),
+                                    jump_to_db: false,
+                                });
+                            }
+                        });
+                    });
+            } else if !selected_text.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "✂ {}: \"{}\"",
+                            tr(zh, "Selected", "已选中"),
+                            truncate_chars(selected_text.trim(), 48)
+                        ))
+                        .small()
+                        .color(egui::Color32::GRAY),
+                    );
+                });
+            } else {
+                ui.label(
+                    egui::RichText::new(tr(
+                        zh,
+                        "Tip: Drag-select any text to Highlight/Annotate, or select any DNA bases to preview & insert its Reverse Complement below.",
+                        "提示：拖选任意文本可一键加亮批注；拖选任意 DNA 序列将在下方实时显示反向互补并支持一键写入。",
+                    ))
+                    .small()
+                    .color(egui::Color32::GRAY),
+                );
+            }
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_freeform_preview(
+    wb: &WhiteboardState,
+    prefs: &crate::model::preferences::Preferences,
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+    deferred_edits: &mut Vec<DocEditOp>,
+) {
+    let blocks = parse_markdown_blocks(&wb.freeform_md);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(tr(
+                        zh,
+                        "👁 Rich Preview (Highlights & Below-Sequence RC)",
+                        "👁 实时渲染预览（加亮批注 + 序列下方反向互补）",
+                    ))
+                    .small()
+                    .strong(),
+                );
+            });
+
+            let panel_bg = if dark {
+                egui::Color32::from_rgb(24, 27, 34)
+            } else {
+                egui::Color32::from_rgb(252, 253, 255)
+            };
+            let panel_border = if dark {
+                egui::Color32::from_rgb(52, 58, 72)
+            } else {
+                egui::Color32::from_rgb(218, 224, 234)
+            };
+
+            egui::Frame::new()
+                .fill(panel_bg)
+                .stroke(egui::Stroke::new(1.0_f32, panel_border))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("wb_freeform_preview_scroll")
+                        .max_height((size.y - 34.0).max(160.0))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for block in &blocks {
+                                match block {
+                                    MdBlock::Heading { level, spans } => {
+                                        let sz = match level {
+                                            1 => 21.0,
+                                            2 => 17.5,
+                                            3 => 15.0,
+                                            _ => 13.5,
+                                        };
+                                        ui.add_space(if *level <= 2 { 6.0 } else { 3.0 });
+                                        ui.label(build_spans_layout_job(spans, dark, sz, true));
+                                        if *level == 1 {
+                                            ui.separator();
+                                        }
+                                    }
+                                    MdBlock::Paragraph {
+                                        spans,
+                                        standalone_dna,
+                                    } => {
+                                        ui.label(build_spans_layout_job(spans, dark, 13.5, false));
+                                        if wb.show_rc_below_in_preview {
+                                            if let Some((clean, comp, rc)) = standalone_dna {
+                                                draw_dna_rc_card(
+                                                    ui,
+                                                    "DNA",
+                                                    clean,
+                                                    comp,
+                                                    rc,
+                                                    false,
+                                                    wb.show_comp_strand_in_preview,
+                                                    prefs,
+                                                    dark,
+                                                    zh,
+                                                    actions,
+                                                    deferred_edits,
+                                                );
+                                            } else {
+                                                draw_inline_highlighted_dna_rc(
+                                                    ui,
+                                                    spans,
+                                                    wb.show_comp_strand_in_preview,
+                                                    prefs,
+                                                    dark,
+                                                    zh,
+                                                    actions,
+                                                    deferred_edits,
+                                                );
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+                                    MdBlock::BulletItem {
+                                        indent,
+                                        ordered_prefix,
+                                        spans,
+                                    } => {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add_space((*indent as f32) * 14.0 + 6.0);
+                                            let marker =
+                                                ordered_prefix.as_deref().unwrap_or("•");
+                                            ui.label(
+                                                egui::RichText::new(marker)
+                                                    .strong()
+                                                    .color(egui::Color32::from_rgb(90, 140, 210)),
+                                            );
+                                            ui.label(build_spans_layout_job(
+                                                spans, dark, 13.5, false,
+                                            ));
+                                        });
+                                        if wb.show_rc_below_in_preview {
+                                            draw_inline_highlighted_dna_rc(
+                                                ui,
+                                                spans,
+                                                wb.show_comp_strand_in_preview,
+                                                prefs,
+                                                dark,
+                                                zh,
+                                                actions,
+                                                deferred_edits,
+                                            );
+                                        }
+                                        ui.add_space(2.0);
+                                    }
+                                    MdBlock::Blockquote {
+                                        spans,
+                                        is_rc_callout,
+                                    } => {
+                                        let (bg, border) = if *is_rc_callout {
+                                            if dark {
+                                                (
+                                                    egui::Color32::from_rgb(20, 46, 44),
+                                                    egui::Color32::from_rgb(46, 168, 138),
+                                                )
+                                            } else {
+                                                (
+                                                    egui::Color32::from_rgb(232, 250, 244),
+                                                    egui::Color32::from_rgb(38, 162, 128),
+                                                )
+                                            }
+                                        } else if dark {
+                                            (
+                                                egui::Color32::from_rgb(34, 38, 48),
+                                                egui::Color32::from_rgb(90, 102, 126),
+                                            )
+                                        } else {
+                                            (
+                                                egui::Color32::from_rgb(242, 245, 250),
+                                                egui::Color32::from_rgb(165, 178, 200),
+                                            )
+                                        };
+                                        egui::Frame::new()
+                                            .fill(bg)
+                                            .stroke(egui::Stroke::new(1.0_f32, border))
+                                            .corner_radius(egui::CornerRadius::same(5))
+                                            .inner_margin(egui::Margin::symmetric(8, 5))
+                                            .show(ui, |ui| {
+                                                ui.label(build_spans_layout_job(
+                                                    spans, dark, 12.5, false,
+                                                ));
+                                            });
+                                        ui.add_space(3.0);
+                                    }
+                                    MdBlock::CodeBlock {
+                                        lang,
+                                        content,
+                                        is_dna,
+                                        ..
+                                    } => {
+                                        if *is_dna {
+                                            let clean = extract_primary_dna_from_block(content);
+                                            if !clean.is_empty() {
+                                                let comp = complement_seq(&clean);
+                                                let rc = reverse_complement(&clean);
+                                                let has_saved_rc = content.contains("5'->3' RC")
+                                                    || content.contains("反向互补");
+                                                let tag = if lang.is_empty() {
+                                                    "DNA"
+                                                } else {
+                                                    lang.as_str()
+                                                };
+                                                if wb.show_rc_below_in_preview {
+                                                    draw_dna_rc_card(
+                                                        ui,
+                                                        tag,
+                                                        &clean,
+                                                        &comp,
+                                                        &rc,
+                                                        has_saved_rc,
+                                                        wb.show_comp_strand_in_preview,
+                                                        prefs,
+                                                        dark,
+                                                        zh,
+                                                        actions,
+                                                        deferred_edits,
+                                                    );
+                                                } else {
+                                                    draw_plain_code_card(ui, tag, content, dark);
+                                                }
+                                            } else {
+                                                draw_plain_code_card(ui, lang, content, dark);
+                                            }
+                                        } else {
+                                            draw_plain_code_card(ui, lang, content, dark);
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+                                    MdBlock::HorizontalRule => {
+                                        ui.add_space(3.0);
+                                        ui.separator();
+                                        ui.add_space(3.0);
+                                    }
+                                }
+                            }
+                        });
+                });
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_highlighted_dna_rc(
+    ui: &mut egui::Ui,
+    spans: &[InlineSpan],
+    show_comp: bool,
+    prefs: &crate::model::preferences::Preferences,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+    deferred_edits: &mut Vec<DocEditOp>,
+) {
+    for sp in spans {
+        if let InlineSpan::Highlight {
+            text,
+            color,
+            index,
+            ..
+        } = sp
+        {
+            if looks_like_dna_fragment(text) {
+                let clean = sanitize_dna(text);
+                if clean.len() >= 6 {
+                    let comp = complement_seq(&clean);
+                    let rc = reverse_complement(&clean);
+                    let m = compute_live_metrics(&clean, prefs);
+                    let (accent, _, _) = highlight_palette(*color, dark);
+                    let bg = if dark {
+                        egui::Color32::from_rgb(24, 34, 42)
+                    } else {
+                        egui::Color32::from_rgb(242, 250, 248)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        egui::Frame::new()
+                            .fill(bg)
+                            .stroke(egui::Stroke::new(1.0_f32, accent))
+                            .corner_radius(egui::CornerRadius::same(5))
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    if show_comp {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "[#{}] 3'←5' 互补:",
+                                                    index
+                                                ))
+                                                .small()
+                                                .monospace()
+                                                .color(egui::Color32::GRAY),
+                                            );
+                                            ui.label(build_colored_dna_job(&comp, dark, 11.0));
+                                        });
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "[#{}] 5'→3' RC:",
+                                                index
+                                            ))
+                                            .small()
+                                            .strong()
+                                            .monospace()
+                                            .color(if dark {
+                                                egui::Color32::from_rgb(104, 224, 184)
+                                            } else {
+                                                egui::Color32::from_rgb(14, 134, 98)
+                                            }),
+                                        );
+                                        ui.label(build_colored_dna_job(&rc, dark, 11.5));
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "({} bp | GC {:.1}% | Tm B:{:.1}°C)",
+                                                m.length, m.gc_percent, m.tm_breslauer
+                                            ))
+                                            .small()
+                                            .color(egui::Color32::GRAY),
+                                        );
+                                        if ui
+                                            .small_button(tr(zh, "↓ Write RC", "↓ 写入RC"))
+                                            .clicked()
+                                        {
+                                            deferred_edits.push(DocEditOp::InsertRcByQuery {
+                                                seq: text.clone(),
+                                                include_comp: show_comp,
+                                            });
+                                        }
+                                        if ui.small_button("📋").on_hover_text(tr(zh, "Copy RC", "复制RC")).clicked() {
+                                            actions.push(WhiteboardAction::CopyText(
+                                                rc.clone(),
+                                                format!("Copied RC of highlight #{} ({} bp).", index, rc.len()),
+                                            ));
+                                        }
+                                    });
+                                });
+                            });
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dna_rc_card(
+    ui: &mut egui::Ui,
+    tag: &str,
+    clean: &str,
+    comp: &str,
+    rc: &str,
+    has_saved_rc: bool,
+    show_comp: bool,
+    prefs: &crate::model::preferences::Preferences,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+    deferred_edits: &mut Vec<DocEditOp>,
+) {
+    let m = compute_live_metrics(clean, prefs);
+    let bg = if dark {
+        egui::Color32::from_rgb(26, 32, 42)
+    } else {
+        egui::Color32::from_rgb(244, 249, 255)
+    };
+    let border = if dark {
+        egui::Color32::from_rgb(56, 92, 132)
+    } else {
+        egui::Color32::from_rgb(164, 198, 232)
+    };
+    let rc_bg = if dark {
+        egui::Color32::from_rgb(20, 44, 42)
+    } else {
+        egui::Color32::from_rgb(232, 249, 242)
+    };
+
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(egui::CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            // Header with live metrics & quick action bridges
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("🧬 {}", tag.to_ascii_uppercase()))
+                        .small()
+                        .strong()
+                        .color(if dark {
+                            egui::Color32::from_rgb(112, 186, 255)
+                        } else {
+                            egui::Color32::from_rgb(22, 92, 178)
+                        }),
+                );
+                let tm_txt = match m.tm_santalucia {
+                    Some(sl) => format!("Tm B:{:.1}°C / SL:{:.1}°C", m.tm_breslauer, sl),
+                    None => format!("Tm B:{:.1}°C", m.tm_breslauer),
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} bp · GC {:.1}% · {}",
+                        m.length, m.gc_percent, tm_txt
+                    ))
+                    .small()
+                    .color(egui::Color32::GRAY),
+                );
+                if has_saved_rc {
+                    ui.label(
+                        egui::RichText::new(tr(zh, "[RC saved]", "[已写入RC]"))
+                            .small()
+                            .color(egui::Color32::from_rgb(46, 168, 102)),
+                    );
+                }
+                if ui
+                    .small_button(tr(zh, "↓ Write RC to .md", "↓ 写入RC到.md"))
+                    .clicked()
+                {
+                    deferred_edits.push(DocEditOp::InsertRcByQuery {
+                        seq: clean.to_string(),
+                        include_comp: show_comp,
+                    });
+                }
+                if ui.small_button(tr(zh, "📋 Copy RC", "📋 复制RC")).clicked() {
+                    actions.push(WhiteboardAction::CopyText(
+                        rc.to_string(),
+                        format!("Copied 5'->3' RC ({} bp).", rc.len()),
+                    ));
+                }
+                if ui.small_button(tr(zh, "🎯 Primer", "🎯 引物")).clicked() {
+                    actions.push(WhiteboardAction::SendToPrimerDesign {
+                        name: format!("MD_{}_{}bp", tag, clean.len()),
+                        seq: clean.to_string(),
+                        strand: PrimerStrand::Sense,
+                        is_template: clean.len() > 70,
+                    });
+                }
+                if ui.small_button(tr(zh, "🌀 Fold", "🌀 折叠")).clicked() {
+                    actions.push(WhiteboardAction::SendToZukerFold {
+                        name: format!("MD_{}_{}bp", tag, clean.len()),
+                        seq: clean.to_string(),
+                        partner_seq: Some(rc.to_string()),
+                    });
+                }
+                if ui.small_button(tr(zh, "📁 Seq", "📁 序列")).clicked() {
+                    actions.push(WhiteboardAction::SendToSeqManager {
+                        name: format!("MD_{}_{}bp", tag, clean.len()),
+                        desc: "Sent from Markdown Note".to_string(),
+                        seq: clean.to_string(),
+                    });
+                }
+                if ui.small_button(tr(zh, "💾 DB", "💾 入库")).clicked() {
+                    actions.push(WhiteboardAction::SendToPrimerDb {
+                        name: format!("MD_{}_{}bp", tag, clean.len()),
+                        strand: PrimerStrand::Sense,
+                        seq: clean.to_string(),
+                        notes: "Saved from Markdown Note".to_string(),
+                        jump_to_db: false,
+                    });
+                }
+            });
+
+            ui.add_space(3.0);
+
+            // Original 5' -> 3' strand
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("5'→3' 原序列  ")
+                        .small()
+                        .monospace()
+                        .color(egui::Color32::GRAY),
+                );
+                ui.label(build_colored_dna_job(clean, dark, 12.0));
+            });
+
+            // Below-sequence aligned 3' <- 5' complement + 5' -> 3' reverse complement
+            egui::Frame::new()
+                .fill(rc_bg)
+                .corner_radius(egui::CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    if show_comp {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("3'←5' 互补链  ")
+                                    .small()
+                                    .monospace()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            ui.label(build_colored_dna_job(comp, dark, 12.0));
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new("5'→3' 反向互补")
+                                .small()
+                                .strong()
+                                .monospace()
+                                .color(if dark {
+                                    egui::Color32::from_rgb(104, 224, 184)
+                                } else {
+                                    egui::Color32::from_rgb(12, 134, 96)
+                                }),
+                        );
+                        ui.label(build_colored_dna_job(rc, dark, 12.0));
+                    });
+                });
+        });
+}
+
+fn draw_plain_code_card(ui: &mut egui::Ui, lang: &str, content: &str, dark: bool) {
+    let bg = if dark {
+        egui::Color32::from_rgb(30, 34, 42)
+    } else {
+        egui::Color32::from_rgb(242, 244, 248)
+    };
+    let border = if dark {
+        egui::Color32::from_rgb(56, 62, 74)
+    } else {
+        egui::Color32::from_rgb(212, 218, 228)
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            if !lang.is_empty() {
+                ui.label(
+                    egui::RichText::new(lang)
+                        .small()
+                        .monospace()
+                        .color(egui::Color32::GRAY),
+                );
+            }
+            ui.label(egui::RichText::new(content).monospace().size(12.0));
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_annotations_drawer(
+    wb: &mut WhiteboardState,
+    prefs: &crate::model::preferences::Preferences,
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+    deferred_edits: &mut Vec<DocEditOp>,
+) {
+    let anns = extract_annotations(&wb.freeform_md);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "🖍 {} ({})",
+                    tr(zh, "Highlights & Notes", "加亮批注索引"),
+                    anns.len()
+                ))
+                .small()
+                .strong(),
+            );
+            ui.separator();
+
+            egui::ScrollArea::vertical()
+                .id_salt("wb_freeform_ann_drawer_scroll")
+                .max_height((size.y - 32.0).max(160.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if anns.is_empty() {
+                        ui.label(
+                            egui::RichText::new(tr(
+                                zh,
+                                "No highlights yet. Select any text in the editor and click 'Highlight & Note'.",
+                                "暂无加亮批注。在左侧编辑器拖选文字或序列后点击「🖍 加亮批注」即可添加。",
+                            ))
+                            .small()
+                            .color(egui::Color32::GRAY),
+                        );
+                        return;
+                    }
+                    for ann in &anns {
+                        let (accent, bg, fg) = highlight_palette(ann.color, dark);
+                        let is_active = wb.active_annotation_index == Some(ann.index);
+                        let card_bg = if dark {
+                            egui::Color32::from_rgb(30, 34, 42)
+                        } else {
+                            egui::Color32::WHITE
+                        };
+                        egui::Frame::new()
+                            .fill(card_bg)
+                            .stroke(egui::Stroke::new(if is_active { 1.8_f32 } else { 1.0_f32 }, accent))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    egui::Frame::new()
+                                        .fill(bg)
+                                        .corner_radius(egui::CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "#{} {}",
+                                                    ann.index,
+                                                    ann.color.label(zh)
+                                                ))
+                                                .small()
+                                                .strong()
+                                                .color(fg),
+                                            );
+                                        });
+                                    ui.label(
+                                        egui::RichText::new(format!("L{}", ann.line_no))
+                                            .small()
+                                            .color(egui::Color32::GRAY),
+                                    );
+                                    if ui
+                                        .small_button("🗑")
+                                        .on_hover_text(tr(zh, "Remove highlight", "移除此加亮"))
+                                        .clicked()
+                                    {
+                                        deferred_edits
+                                            .push(DocEditOp::RemoveAnnotation(ann.index));
+                                    }
+                                });
+
+                                if ui
+                                    .selectable_label(
+                                        is_active,
+                                        egui::RichText::new(truncate_chars(&ann.text, 44))
+                                            .monospace()
+                                            .size(11.5),
+                                    )
+                                    .clicked()
+                                {
+                                    wb.active_annotation_index = Some(ann.index);
+                                    wb.freeform_sel_range = Some((ann.char_start, ann.char_end));
+                                }
+
+                                if !ann.note.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(format!("💬 {}", ann.note))
+                                            .small()
+                                            .color(if dark {
+                                                egui::Color32::from_rgb(205, 214, 228)
+                                            } else {
+                                                egui::Color32::from_rgb(56, 66, 82)
+                                            }),
+                                    );
+                                }
+
+                                if ann.is_dna {
+                                    let clean = sanitize_dna(&ann.text);
+                                    let rc = reverse_complement(&clean);
+                                    let m = compute_live_metrics(&clean, prefs);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "5'→3' RC: {}",
+                                            truncate_chars(&rc, 30)
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(if dark {
+                                            egui::Color32::from_rgb(104, 224, 184)
+                                        } else {
+                                            egui::Color32::from_rgb(14, 134, 96)
+                                        }),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} bp | GC {:.1}% | Tm {:.1}°C",
+                                            m.length, m.gc_percent, m.tm_breslauer
+                                        ))
+                                        .small()
+                                        .color(egui::Color32::GRAY),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .small_button(tr(zh, "↓ RC", "↓ 写入RC"))
+                                            .clicked()
+                                        {
+                                            deferred_edits.push(DocEditOp::InsertRcByQuery {
+                                                seq: ann.text.clone(),
+                                                include_comp: wb.show_comp_strand_in_preview,
+                                            });
+                                        }
+                                        if ui.small_button("📋 RC").clicked() {
+                                            actions.push(WhiteboardAction::CopyText(
+                                                rc.clone(),
+                                                format!("Copied RC ({} bp).", rc.len()),
+                                            ));
+                                        }
+                                        if ui.small_button("🌀").on_hover_text("Zuker MFE").clicked() {
+                                            actions.push(WhiteboardAction::SendToZukerFold {
+                                                name: format!("Note_#{}", ann.index),
+                                                seq: clean,
+                                                partner_seq: Some(rc),
+                                            });
+                                        }
+                                    });
+                                }
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+        },
+    );
+}
+

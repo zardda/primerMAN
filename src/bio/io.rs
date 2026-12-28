@@ -25,10 +25,23 @@ pub fn open_sequence_file(path: &Path, doc_id: u64, expected_type: SeqType) -> R
     let text = String::from_utf8_lossy(&bytes).to_string();
     let trimmed = text.trim_start();
 
-    // 1. Native JSON .pmseq saved by primerMAN
+    // 1. Native JSON .pmseq or primerMAN .dna/.pmdna plasmid JSON
     if trimmed.starts_with('{') {
         if let Ok(mut doc) = serde_json::from_str::<SequenceDocument>(&text) {
             doc.id = doc_id;
+            doc.file_path = Some(path.to_path_buf());
+            doc.dirty = false;
+            return Ok(LoadedFile::Document(doc));
+        }
+        if let Ok(pdoc) = crate::bio::plasmid_io::parse_primerman_dna_json(&text) {
+            let hdr = format!(
+                "{} | {} bp | {} | {} features",
+                pdoc.description,
+                pdoc.len(),
+                pdoc.topology.as_genbank_str(),
+                pdoc.features.len()
+            );
+            let mut doc = SequenceDocument::new_dna(doc_id, pdoc.name, hdr, pdoc.sequence);
             doc.file_path = Some(path.to_path_buf());
             doc.dirty = false;
             return Ok(LoadedFile::Document(doc));

@@ -1,6 +1,6 @@
 [package]
 name = "primerman"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2021"
 description = "primerMAN - Open-source Rust + egui primer design, Split-Marker knockout, and sequence analysis suite"
 license = "MIT"
@@ -8,6 +8,10 @@ license = "MIT"
 [[bin]]
 name = "primerMAN"
 path = "src/main.rs"
+
+[[bin]]
+name = "primerman-cli"
+path = "src/bin/primerman_cli.rs"
 
 [dependencies]
 anyhow = "1"

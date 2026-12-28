@@ -5,7 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 BIN_PATH="${1:-${REPO_ROOT}/target/release/primerMAN}"
-OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.3.3-macos-universal.dmg}"
+OUT_DMG="${2:-${REPO_ROOT}/dist/primerMAN-0.4.0-macos-universal.dmg}"
+CLI_BIN_PATH="${3:-}"
 
 if [[ ! -f "${BIN_PATH}" ]]; then
     echo "Error: binary not found at ${BIN_PATH}" >&2
@@ -22,6 +23,10 @@ mkdir -p "$(dirname "${OUT_DMG}")"
 
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/primerMAN"
 chmod +x "${APP_DIR}/Contents/MacOS/primerMAN"
+if [[ -n "${CLI_BIN_PATH}" && -f "${CLI_BIN_PATH}" ]]; then
+    cp "${CLI_BIN_PATH}" "${APP_DIR}/Contents/MacOS/primerman-cli"
+    chmod +x "${APP_DIR}/Contents/MacOS/primerman-cli"
+fi
 cp "${SCRIPT_DIR}/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
 for doc in LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt README.md config.json.example; do

@@ -1,0 +1,179 @@
+{
+  "schema": "primerman-plasmid-v1",
+  "name": "pUC19-EGFP",
+  "accession": "PM_DEMO_001",
+  "description": "Demonstration high-copy E. coli expression/reporter plasmid (pUC19-EGFP) for primerMAN Plasmid Map & Cloning",
+  "topology": "circular",
+  "sequence": "TCGCGCGTTTCGGTGATGACGGTGAAAACCTCTGACACATGCAGCTCCCGGAGACGGTCATTTACACTTTATGCTTCCGGCTCGTATGTTGTGTGGAATTGTGAGCGGATAACAATTTCACACAGGAAACAGCTTAATACGACTCACTATAGGGAAGCTTGAATTCGGTACCGGATCCTCTAGAGTCGACCTGCAGGAGCTCGCCACCATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGACGGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAGGGCGAGGGCGATGCCACCTACGGCAAGCTGACCCTGAAGTTCATCTGCACCACCGGCAAGCTGCCCGTGCCCTGGCCCACCCTCGTGACCACCCTGACCTACGGCGTGCAGTGCTTCAGCCGCTACCCCGACCACATGAAGCAGCACGACTTCTTCAAGTCCGCCATGCCCGAAGGCTACGTCCAGGAGCGCACCATCTTCTTCAAGGACGACGGCAACTACAAGACCCGCGCCGAGGTGAAGTTCGAGGGCGACACCCTGGTGAACCGCATCGAGCTGAAGGGCATCGACTTCAAGGAGGACGGCAACATCCTGGGGCACAAGCTGGAGTACAACTACAACAGCCACAACGTCTATATCATGGCCGACAAGCAGAAGAACGGCATCAAGGTGAACTTCAAGATCCGCCACAACATCGAGGACGGCAGCGTGCAGCTCGCCGACCACTACCAGCAGAACACCCCCATCGGCGACGGCCCCGTGCTGCTGCCCGACAACCACTACCTGAGCACCCAGTCCGCCCTGAGCAAAGACCCCAACGAGAAGCGCGATCACATGGTCCTGCTGGAGTTCGTGACCGCCGCCGGGATCACTCTCGGCATGGACGAGCTGTACAAGCACCACCACCACCACCACTAACTCGAGCGGCCGCATAGCATAACCCCTTGGGGCCTCTAAACGGGTCTTGAGGGGTTTTTTGCTGAAAGGAGGAACTATATCCGGATTGGCGAATGGGACGCGCCCTGTAGCGGCGCATTAAGCGCGGCGGGTGTGGTGGTTACGCGCAGCGTGACCGCTACACTTGCCAGCGCCCTAGCGCCCGCTCCTTTCGCTTTCTTCCCTTCCTTTCTCGCCACGTTCGCCGGCTTTCCCCGTCAAGCTCTAAATCGGGGGCTCCCTTTAGGGTTCCGATTTAGTGCTTTACGGCACCTCGACCCCATTGAGATCCTTTTTTTCTGCGCGTAATCTGCTGCTTGCAAACAAAAAAACCACCGCTACCAGCGGTGGTTTGTTTGCCGGATCAAGAGCTACCAACTCTTTTTCCGAAGGTAACTGGCTTCAGCAGAGCGCAGATACCAAATACTGTTCTTCTAGTGTAGCCGTAGTTAGGCCACCACTTCAAGAACTCTGTAGCACCGCCTACATACCTCGCTCTGCTAATCCTGTTACCAGTGGCTGCTGCCAGTGGCGATAAGTCGTGTCTTACCGGGTTGGACTCAAGACGATAGTTACCGGATAAGGCGCAGCGGTCGGGCTGAACGGGGGGTTCGTGCACACAGCCCAGCTTGGAGCGAACGACCTACACCGAACTGAGATACCTACAGCGTGAGCTATGAGAAAGCGCCACGCTTCCCGAAGGGAGAAAGGCGGACAGGTATCCGGTAAGCGGCAGGGTCGGAACAGGAGAGCGCACGAGGGAGCTTCCAGGGGGAAACGCCTGGTATCTTTATAGTCCTGTCGGGTTTCGCCACCTCTGACTTGAGCGTCGATTTTTGTGATGCTCGTCAGGGGGGCGGAGCCTATGGAAAAACGCCAGCAACGCGGCCTTTTTACGGTTCCTGGCCTTTTGCTGGCCTTTTGCTCACATGTTCTTTCCTGCGTTATCCCCTGATTCTGTGGATAACCGTATTACCGCCTTTGAGTGAGCTGATACCGCTCGCCGCAGCCGAACGACCGAGCGCAGCGAGTCAGTGAGCGAGGAAGCGGAAGAGCGCCCAATACGCAAACCGCCTCTCCCCGCGCGTTGGCCGATTCATTAATTACCAATGCTTAATCAGTGAGGCACCTATCTCAGCGATCTGTCTATTTCGTTCATCCATAGTTGCCTGACTCCCCGTCGTGTAGATAACTACGATACGGGAGGGCTTACCATCTGGCCCCAGTGCTGCAATGATACCGCGAGACCCACGCTCACCGGCTCCAGATTTATCAGCAATAAACCAGCCAGCCGGAAGGGCCGAGCGCAGAAGTGGTCCTGCAACTTTATCCGCCTCCATCCAGTCTATTAATTGTTGCCGGGAAGCTAGAGTAAGTAGTTCGCCAGTTAATAGTTTGCGCAACGTTGTTGCCATTGCTACAGGCATCGTGGTGTCACGCTCGTCGTTTGGTATGGCTTCATTCAGCTCCGGTTCCCAACGATCAAGGCGAGTTACATGATCCCCCATGTTGTGCAAAAAAGCGGTTAGCTCCTTCGGTCCTCCGATCGTTGTCAGAAGTAAGTTGGCCGCAGTGTTATCACTCATGGTTATGGCAGCACTGCATAATTCTCTTACTGTCATGCCATCCGTAAGATGCTTTTCTGTGACTGGTGAGTACTCAACCAAGTCATTCTGAGAATAGTGTATGCGGCGACCGAGTTGCTCTTGCCCGGCGTCAATACGGGATAATACCGCGCCACATAGCAGAACTTTAAAAGTGCTCATCATTGGAAAACGTTCTTCGGGGCGAAAACTCTCAAGGATCTTACCGCTGTTGAGATCCAGTTCGATGTAACCCACTCGTGCACCCAACTGATCTTCAGCATCTTTTACTTTCACCAGCGTTTCTGGGTGAGCAAAAACAGGAAGGCAAAATGCCGCAAAAAAGGGAATAAGGGCGACACGGAAATGTTGAATACTCATACTCTTCCTTTTTCAATATTATTGAAGCATTTATCAGGGTTATTGTCTCATGAGCGGATACATATTTGAATGTATTTAGAAAAATAAACAAATAGGGGTTCCGCGCTGTCAGACCAAGTTTACTCATATATACTTTAGATTGATTTAAAACTTCATTTTTAATTTAAAAGGATCTAGGTGAAGATCCTTTTTGATAATCTCATGACCAAAATCCCTTAACGTGAG",
+  "features": [
+    {
+      "id": "feat_1",
+      "name": "lac promoter",
+      "kind": "Promoter",
+      "start_1based": 61,
+      "end_1based": 134,
+      "strand": "Forward",
+      "color": [
+        244,
+        162,
+        97
+      ],
+      "note": "E. coli lac promoter + lac operator + RBS",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_2",
+      "name": "T7 promoter",
+      "kind": "Promoter",
+      "start_1based": 135,
+      "end_1based": 154,
+      "strand": "Forward",
+      "color": [
+        244,
+        162,
+        97
+      ],
+      "note": "Bacteriophage T7 RNA polymerase promoter",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_3",
+      "name": "MCS",
+      "kind": "MiscFeature",
+      "start_1based": 155,
+      "end_1based": 202,
+      "strand": "None",
+      "color": [
+        108,
+        117,
+        125
+      ],
+      "note": "Polylinker: HindIII-EcoRI-KpnI-BamHI-XbaI-SalI-PstI-SacI",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_4",
+      "name": "Kozak",
+      "kind": "Tag",
+      "start_1based": 203,
+      "end_1based": 208,
+      "strand": "Forward",
+      "color": [
+        0,
+        180,
+        216
+      ],
+      "note": "Vertebrate Kozak translation initiation motif",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_5",
+      "name": "EGFP",
+      "kind": "Reporter",
+      "start_1based": 209,
+      "end_1based": 925,
+      "strand": "Forward",
+      "color": [
+        42,
+        157,
+        143
+      ],
+      "note": "Enhanced Green Fluorescent Protein (239 aa)",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_6",
+      "name": "6xHis",
+      "kind": "Tag",
+      "start_1based": 926,
+      "end_1based": 946,
+      "strand": "Forward",
+      "color": [
+        0,
+        180,
+        216
+      ],
+      "note": "C-terminal hexahistidine affinity tag + TAA stop",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_7",
+      "name": "T7 terminator",
+      "kind": "Terminator",
+      "start_1based": 961,
+      "end_1based": 1007,
+      "strand": "Forward",
+      "color": [
+        231,
+        111,
+        81
+      ],
+      "note": "Bacteriophage T7 transcription terminator",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_8",
+      "name": "pUC ori",
+      "kind": "Origin",
+      "start_1based": 1248,
+      "end_1based": 1837,
+      "strand": "Reverse",
+      "color": [
+        233,
+        196,
+        106
+      ],
+      "note": "High-copy-number ColE1/pMB1/pBR322/pUC origin of replication",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_9",
+      "name": "AmpR",
+      "kind": "Resistance",
+      "start_1based": 2068,
+      "end_1based": 2928,
+      "strand": "Reverse",
+      "color": [
+        155,
+        93,
+        229
+      ],
+      "note": "TEM-1 beta-lactamase conferring ampicillin/carbenicillin resistance",
+      "qualifiers": []
+    },
+    {
+      "id": "feat_10",
+      "name": "AmpR promoter",
+      "kind": "Promoter",
+      "start_1based": 2929,
+      "end_1based": 3033,
+      "strand": "Reverse",
+      "color": [
+        244,
+        162,
+        97
+      ],
+      "note": "bla promoter driving AmpR expression",
+      "qualifiers": []
+    }
+  ],
+  "primers": [
+    {
+      "name": "EGFP_F",
+      "sequence": "ATGGTGAGCAAGGGCGAGGAG",
+      "bind_start_1based": 209,
+      "bind_end_1based": 229,
+      "strand": "Forward",
+      "note": "Forward primer at EGFP start codon"
+    },
+    {
+      "name": "EGFP_R",
+      "sequence": "CTTGTACAGCTCGTCCATGCC",
+      "bind_start_1based": 905,
+      "bind_end_1based": 925,
+      "strand": "Reverse",
+      "note": "Reverse primer at EGFP 3' end"
+    }
+  ],
+  "notes": "Built-in demo plasmid with AmpR, pUC ori, lac/T7 promoters, MCS, EGFP-6xHis, and T7 terminator."
+}

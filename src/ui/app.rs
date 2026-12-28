@@ -34,6 +34,8 @@ pub enum WorkspaceTab {
     Align,
     Multiplex,
     Database,
+    PlasmidMap,
+    Cloning,
     Whiteboard,
 }
 
@@ -213,6 +215,8 @@ pub struct PrimerManApp {
     pub browser_state: crate::ui::browser_ui::GenomeBrowserState,
     pub trace_align: crate::ui::trace_align_ui::TraceAlignState,
     pub whiteboard: crate::ui::whiteboard_ui::WhiteboardState,
+    pub plasmid_map: crate::ui::plasmid_ui::PlasmidMapState,
+    pub cloning: crate::ui::cloning_ui::CloningState,
     pub db_selected_primer_idx: Option<usize>,
     pub db_new_set_name: String,
     pub db_add_name: String,
@@ -367,6 +371,8 @@ impl PrimerManApp {
             browser_state: crate::ui::browser_ui::GenomeBrowserState::default(),
             trace_align: crate::ui::trace_align_ui::TraceAlignState::default(),
             whiteboard: crate::ui::whiteboard_ui::WhiteboardState::default(),
+            plasmid_map: crate::ui::plasmid_ui::PlasmidMapState::default(),
+            cloning: crate::ui::cloning_ui::CloningState::default(),
             db_selected_primer_idx: None,
             db_new_set_name: String::new(),
             db_add_name: "Primer1".to_string(),
@@ -623,7 +629,10 @@ impl PrimerManApp {
 
     pub fn open_file_dialog(&mut self, expected_type: SeqType) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Sequences & Alignments", &["fasta", "fa", "fas", "seq", "pro", "gb", "gbk", "aln", "pmseq", "txt"])
+            .add_filter(
+                "Sequences, Plasmids & Alignments",
+                &["fasta", "fa", "fas", "seq", "pro", "gb", "gbk", "dna", "pmdna", "aln", "pmseq", "txt"],
+            )
             .add_filter("All Files", &["*"])
             .pick_file()
         {
@@ -632,6 +641,16 @@ impl PrimerManApp {
     }
 
     pub fn load_path(&mut self, path: &std::path::Path, expected_type: SeqType) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "gb" | "gbk" | "gbff" | "genbank" | "dna" | "pmdna") {
+            if let Ok(pdoc) = crate::bio::plasmid_io::load_plasmid_from_file(path) {
+                self.plasmid_map.load_plasmid(pdoc);
+            }
+        }
         let id = self.alloc_doc_id();
         match open_sequence_file(path, id, expected_type) {
             Ok(LoadedFile::Document(doc)) => {
@@ -871,6 +890,8 @@ impl eframe::App for PrimerManApp {
             WorkspaceTab::Align => crate::ui::align_ui::draw(self, ui),
             WorkspaceTab::Multiplex => crate::ui::multiplex::draw(self, ui),
             WorkspaceTab::Database => crate::ui::database_ui::draw(self, ui),
+            WorkspaceTab::PlasmidMap => crate::ui::plasmid_ui::draw(self, ctx, ui),
+            WorkspaceTab::Cloning => crate::ui::cloning_ui::draw(self, ctx, ui),
             WorkspaceTab::Whiteboard => crate::ui::whiteboard_ui::draw(self, ctx, ui),
         });
 
@@ -926,6 +947,29 @@ impl PrimerManApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if ui.button(crate::ui::tr(zh, "Open Plasmid Map (.gb / .dna)...", "打开质粒图谱 (.gb / .dna)...")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Plasmid Files (*.gb, *.gbk, *.dna, *.pmdna)", &["gb", "gbk", "gbff", "dna", "pmdna", "fasta", "fa"])
+                            .add_filter("All Files", &["*"])
+                            .pick_file()
+                        {
+                            match crate::bio::plasmid_io::load_plasmid_from_file(&path) {
+                                Ok(pdoc) => {
+                                    let msg = format!(
+                                        "{}: {} ({} bp)",
+                                        crate::ui::tr(zh, "Opened plasmid", "已打开质粒"),
+                                        pdoc.name,
+                                        pdoc.len()
+                                    );
+                                    self.plasmid_map.load_plasmid(pdoc);
+                                    self.active_tab = WorkspaceTab::PlasmidMap;
+                                    self.set_status(msg, false);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                        ui.close_menu();
+                    }
                     if ui.button(crate::ui::tr(zh, "Open Markdown Whiteboard (.md)...", "打开 Markdown 白板 (.md)...")).clicked() {
                         if let Some(res) = self.whiteboard.open_md_dialog() {
                             match res {
@@ -1008,6 +1052,14 @@ impl PrimerManApp {
                     }
                     if ui.button(crate::ui::tr(zh, "Primer Database", "引物数据库")).clicked() {
                         self.active_tab = WorkspaceTab::Database;
+                        ui.close_menu();
+                    }
+                    if ui.button(crate::ui::tr(zh, "Plasmid Map (Circular / Linear)", "质粒图谱 (环状/线性)")).clicked() {
+                        self.active_tab = WorkspaceTab::PlasmidMap;
+                        ui.close_menu();
+                    }
+                    if ui.button(crate::ui::tr(zh, "Molecular Cloning (GG/Gibson/Gateway/Gel)", "分子克隆 (Golden Gate/Gibson/Gateway/电泳)")).clicked() {
+                        self.active_tab = WorkspaceTab::Cloning;
                         ui.close_menu();
                     }
                     if ui.button(crate::ui::tr(zh, "Markdown Whiteboard (Ctrl+W)", "Markdown 白板 (Ctrl+W)")).clicked() {
@@ -1191,6 +1243,8 @@ impl PrimerManApp {
                     (WorkspaceTab::Align, crate::ui::tr(zh, "⇄ Align", "⇄ 多序列比对")),
                     (WorkspaceTab::Multiplex, crate::ui::tr(zh, "⋈ Multiplex", "⋈ 多重/巢式")),
                     (WorkspaceTab::Database, crate::ui::tr(zh, "🗄 Database", "🗄 引物数据库")),
+                    (WorkspaceTab::PlasmidMap, crate::ui::tr(zh, "🗺 Plasmid Map", "🗺 质粒图谱")),
+                    (WorkspaceTab::Cloning, crate::ui::tr(zh, "🧬 Cloning", "🧬 分子克隆")),
                     (WorkspaceTab::Whiteboard, crate::ui::tr(zh, "🗒 Whiteboard (.md)", "🗒 白板 (.md)")),
                 ];
                 for (tab, label) in tabs {
@@ -1226,7 +1280,32 @@ impl PrimerManApp {
         let zh = self.is_zh();
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if self.active_tab == WorkspaceTab::Whiteboard {
+                if self.active_tab == WorkspaceTab::PlasmidMap {
+                    let topo = match self.plasmid_map.doc.topology {
+                        crate::model::plasmid::Topology::Circular => {
+                            crate::ui::tr(zh, "Circular", "环状")
+                        }
+                        crate::model::plasmid::Topology::Linear => {
+                            crate::ui::tr(zh, "Linear", "线性")
+                        }
+                    };
+                    ui.label(format!(
+                        "{} [{}] {} bp | {} {}",
+                        self.plasmid_map.doc.name,
+                        topo,
+                        self.plasmid_map.doc.len(),
+                        self.plasmid_map.doc.features.len(),
+                        crate::ui::tr(zh, "features", "个特征")
+                    ));
+                    ui.separator();
+                } else if self.active_tab == WorkspaceTab::Cloning {
+                    ui.label(crate::ui::tr(
+                        zh,
+                        "Molecular Cloning Suite (Digest Gel / Ligation / Golden Gate / Gibson / Gateway)",
+                        "分子克隆全流程 (酶切电泳 / 连接 / Golden Gate / Gibson / Gateway)",
+                    ));
+                    ui.separator();
+                } else if self.active_tab == WorkspaceTab::Whiteboard {
                     let dirty_mark = if self.whiteboard.doc.dirty { "*" } else { "" };
                     ui.label(format!(
                         "{}{} ({} {} / {} {} / {:.0}%)",

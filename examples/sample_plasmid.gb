@@ -1,0 +1,117 @@
+LOCUS       pUC19-EGFP              3153 bp    DNA     circular SYN 27-DEC-2026
+DEFINITION  Demonstration high-copy E. coli expression/reporter plasmid (pUC19-EGFP) for primerMAN Plasmid Map & Cloning
+ACCESSION   PM_DEMO_001
+VERSION     PM_DEMO_001
+KEYWORDS    .
+SOURCE      synthetic DNA construct
+  ORGANISM  synthetic DNA construct
+COMMENT     Built-in demo plasmid with AmpR, pUC ori, lac/T7 promoters, MCS, EGFP-6xHis, and T7 terminator.
+FEATURES             Location/Qualifiers
+     source          1..3153
+                     /mol_type="other DNA"
+                     /organism="synthetic DNA construct"
+     promoter        61..134
+                     /label="lac promoter"
+                     /note="E. coli lac promoter + lac operator + RBS"
+                     /ApEinfo_fwdcolor="#f4a261"
+                     /ApEinfo_revcolor="#f4a261"
+     promoter        135..154
+                     /label="T7 promoter"
+                     /note="Bacteriophage T7 RNA polymerase promoter"
+                     /ApEinfo_fwdcolor="#f4a261"
+                     /ApEinfo_revcolor="#f4a261"
+     misc_feature    155..202
+                     /label="MCS"
+                     /note="Polylinker: HindIII-EcoRI-KpnI-BamHI-XbaI-SalI-PstI-SacI"
+                     /ApEinfo_fwdcolor="#6c757d"
+                     /ApEinfo_revcolor="#6c757d"
+     misc_feature    203..208
+                     /label="Kozak"
+                     /note="Vertebrate Kozak translation initiation motif"
+                     /ApEinfo_fwdcolor="#00b4d8"
+                     /ApEinfo_revcolor="#00b4d8"
+     CDS             209..925
+                     /label="EGFP"
+                     /note="Enhanced Green Fluorescent Protein (239 aa)"
+                     /ApEinfo_fwdcolor="#2a9d8f"
+                     /ApEinfo_revcolor="#2a9d8f"
+     misc_feature    926..946
+                     /label="6xHis"
+                     /note="C-terminal hexahistidine affinity tag + TAA stop"
+                     /ApEinfo_fwdcolor="#00b4d8"
+                     /ApEinfo_revcolor="#00b4d8"
+     terminator      961..1007
+                     /label="T7 terminator"
+                     /note="Bacteriophage T7 transcription terminator"
+                     /ApEinfo_fwdcolor="#e76f51"
+                     /ApEinfo_revcolor="#e76f51"
+     rep_origin      complement(1248..1837)
+                     /label="pUC ori"
+                     /note="High-copy-number ColE1/pMB1/pBR322/pUC origin of replication"
+                     /ApEinfo_fwdcolor="#e9c46a"
+                     /ApEinfo_revcolor="#e9c46a"
+     CDS             complement(2068..2928)
+                     /label="AmpR"
+                     /note="TEM-1 beta-lactamase conferring ampicillin/carbenicillin resistance"
+                     /ApEinfo_fwdcolor="#9b5de5"
+                     /ApEinfo_revcolor="#9b5de5"
+     promoter        complement(2929..3033)
+                     /label="AmpR promoter"
+                     /note="bla promoter driving AmpR expression"
+                     /ApEinfo_fwdcolor="#f4a261"
+                     /ApEinfo_revcolor="#f4a261"
+ORIGIN
+        1 tcgcgcgttt cggtgatgac ggtgaaaacc tctgacacat gcagctcccg gagacggtca
+       61 tttacacttt atgcttccgg ctcgtatgtt gtgtggaatt gtgagcggat aacaatttca
+      121 cacaggaaac agcttaatac gactcactat agggaagctt gaattcggta ccggatcctc
+      181 tagagtcgac ctgcaggagc tcgccaccat ggtgagcaag ggcgaggagc tgttcaccgg
+      241 ggtggtgccc atcctggtcg agctggacgg cgacgtaaac ggccacaagt tcagcgtgtc
+      301 cggcgagggc gagggcgatg ccacctacgg caagctgacc ctgaagttca tctgcaccac
+      361 cggcaagctg cccgtgccct ggcccaccct cgtgaccacc ctgacctacg gcgtgcagtg
+      421 cttcagccgc taccccgacc acatgaagca gcacgacttc ttcaagtccg ccatgcccga
+      481 aggctacgtc caggagcgca ccatcttctt caaggacgac ggcaactaca agacccgcgc
+      541 cgaggtgaag ttcgagggcg acaccctggt gaaccgcatc gagctgaagg gcatcgactt
+      601 caaggaggac ggcaacatcc tggggcacaa gctggagtac aactacaaca gccacaacgt
+      661 ctatatcatg gccgacaagc agaagaacgg catcaaggtg aacttcaaga tccgccacaa
+      721 catcgaggac ggcagcgtgc agctcgccga ccactaccag cagaacaccc ccatcggcga
+      781 cggccccgtg ctgctgcccg acaaccacta cctgagcacc cagtccgccc tgagcaaaga
+      841 ccccaacgag aagcgcgatc acatggtcct gctggagttc gtgaccgccg ccgggatcac
+      901 tctcggcatg gacgagctgt acaagcacca ccaccaccac cactaactcg agcggccgca
+      961 tagcataacc ccttggggcc tctaaacggg tcttgagggg ttttttgctg aaaggaggaa
+     1021 ctatatccgg attggcgaat gggacgcgcc ctgtagcggc gcattaagcg cggcgggtgt
+     1081 ggtggttacg cgcagcgtga ccgctacact tgccagcgcc ctagcgcccg ctcctttcgc
+     1141 tttcttccct tcctttctcg ccacgttcgc cggctttccc cgtcaagctc taaatcgggg
+     1201 gctcccttta gggttccgat ttagtgcttt acggcacctc gaccccattg agatcctttt
+     1261 tttctgcgcg taatctgctg cttgcaaaca aaaaaaccac cgctaccagc ggtggtttgt
+     1321 ttgccggatc aagagctacc aactcttttt ccgaaggtaa ctggcttcag cagagcgcag
+     1381 ataccaaata ctgttcttct agtgtagccg tagttaggcc accacttcaa gaactctgta
+     1441 gcaccgccta catacctcgc tctgctaatc ctgttaccag tggctgctgc cagtggcgat
+     1501 aagtcgtgtc ttaccgggtt ggactcaaga cgatagttac cggataaggc gcagcggtcg
+     1561 ggctgaacgg ggggttcgtg cacacagccc agcttggagc gaacgaccta caccgaactg
+     1621 agatacctac agcgtgagct atgagaaagc gccacgcttc ccgaagggag aaaggcggac
+     1681 aggtatccgg taagcggcag ggtcggaaca ggagagcgca cgagggagct tccaggggga
+     1741 aacgcctggt atctttatag tcctgtcggg tttcgccacc tctgacttga gcgtcgattt
+     1801 ttgtgatgct cgtcaggggg gcggagccta tggaaaaacg ccagcaacgc ggccttttta
+     1861 cggttcctgg ccttttgctg gccttttgct cacatgttct ttcctgcgtt atcccctgat
+     1921 tctgtggata accgtattac cgcctttgag tgagctgata ccgctcgccg cagccgaacg
+     1981 accgagcgca gcgagtcagt gagcgaggaa gcggaagagc gcccaatacg caaaccgcct
+     2041 ctccccgcgc gttggccgat tcattaatta ccaatgctta atcagtgagg cacctatctc
+     2101 agcgatctgt ctatttcgtt catccatagt tgcctgactc cccgtcgtgt agataactac
+     2161 gatacgggag ggcttaccat ctggccccag tgctgcaatg ataccgcgag acccacgctc
+     2221 accggctcca gatttatcag caataaacca gccagccgga agggccgagc gcagaagtgg
+     2281 tcctgcaact ttatccgcct ccatccagtc tattaattgt tgccgggaag ctagagtaag
+     2341 tagttcgcca gttaatagtt tgcgcaacgt tgttgccatt gctacaggca tcgtggtgtc
+     2401 acgctcgtcg tttggtatgg cttcattcag ctccggttcc caacgatcaa ggcgagttac
+     2461 atgatccccc atgttgtgca aaaaagcggt tagctccttc ggtcctccga tcgttgtcag
+     2521 aagtaagttg gccgcagtgt tatcactcat ggttatggca gcactgcata attctcttac
+     2581 tgtcatgcca tccgtaagat gcttttctgt gactggtgag tactcaacca agtcattctg
+     2641 agaatagtgt atgcggcgac cgagttgctc ttgcccggcg tcaatacggg ataataccgc
+     2701 gccacatagc agaactttaa aagtgctcat cattggaaaa cgttcttcgg ggcgaaaact
+     2761 ctcaaggatc ttaccgctgt tgagatccag ttcgatgtaa cccactcgtg cacccaactg
+     2821 atcttcagca tcttttactt tcaccagcgt ttctgggtga gcaaaaacag gaaggcaaaa
+     2881 tgccgcaaaa aagggaataa gggcgacacg gaaatgttga atactcatac tcttcctttt
+     2941 tcaatattat tgaagcattt atcagggtta ttgtctcatg agcggataca tatttgaatg
+     3001 tatttagaaa aataaacaaa taggggttcc gcgctgtcag accaagttta ctcatatata
+     3061 ctttagattg atttaaaact tcatttttaa tttaaaagga tctaggtgaa gatccttttt
+     3121 gataatctca tgaccaaaat cccttaacgt gag
+//

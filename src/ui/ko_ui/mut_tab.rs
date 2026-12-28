@@ -1,8 +1,15 @@
-use crate::ko::mut_primer::{MutResult, TxSummary};
+use crate::ko::mut_primer::{MutItem, MutResult, TxSummary};
+use crate::model::primer::PrimerStrand;
+use crate::ui::ko_ui::card_flow::{
+    draw_canvas_toolbar, draw_dna_protein_comparison_panel, draw_dot_grid, draw_flow_card,
+    draw_flow_edge, draw_primer_card_menu, CardCanvasState, DbPrimerOption, FlowAccent, FlowEdge,
+    PrimerMenuAction,
+};
 use crate::ui::ko_ui::theme::{self, BAD_FG, IGN_BG, IGN_FG, MK_BG, MK_FG, NAVY, OK_BG, OK_FG};
 use egui::{
     text::{LayoutJob, TextFormat},
-    Color32, CornerRadius, FontId, Margin, RichText, Stroke, TextureHandle, TextureOptions,
+    Color32, CornerRadius, FontId, Margin, Pos2, RichText, Sense, Stroke, TextureHandle,
+    TextureOptions, Vec2,
 };
 
 pub struct MutCardState {
@@ -12,6 +19,11 @@ pub struct MutCardState {
 }
 
 impl MutCardState {
+    pub fn refresh_svg_texture(&mut self) {
+        self.svg_rgba = crate::ko::svg_render::render_svg_to_rgba(&self.result.svg, 2.0).ok();
+        self.texture = None;
+    }
+
     pub fn ensure_texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
         if self.texture.is_none() {
             if let Some((w, h, rgba)) = self.svg_rgba.take() {
@@ -58,6 +70,11 @@ pub enum MutAction {
         strand: String,
         desc: String,
     },
+    SendMutCdsToManager {
+        name: String,
+        seq: String,
+        desc: String,
+    },
     SendGenomicToManager {
         name: String,
         chrom: String,
@@ -66,18 +83,38 @@ pub enum MutAction {
         strand: String,
         desc: String,
     },
-    FoldReview {
-        name: String,
-        seq: String,
-        partner_seq: Option<String>,
-    },
     ZoomSvg {
         title: String,
         texture: TextureHandle,
     },
+    SelectCandidatePair {
+        item_idx: usize,
+        cand_idx: usize,
+    },
+    SelectDbOuter {
+        is_7f: bool,
+        name: String,
+        seq: String,
+        tm: f64,
+    },
+    PrimerMenu(PrimerMenuAction),
+    ExportGraphToWhiteboard {
+        item_idx: usize,
+    },
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutViewMode {
+    CardFlow,
+    ClassicTable,
+}
+
+impl Default for MutViewMode {
+    fn default() -> Self {
+        Self::CardFlow
+    }
+}
+
 pub struct MutTabState {
     pub gene_input: String,
     pub last_loaded_gene: String,
@@ -87,6 +124,29 @@ pub struct MutTabState {
     pub status: String,
     pub busy: bool,
     pub card: Option<MutCardState>,
+    pub active_site_idx: usize,
+    pub view_mode: MutViewMode,
+    pub show_full_seq_diff: bool,
+    pub canvas: CardCanvasState,
+}
+
+impl Default for MutTabState {
+    fn default() -> Self {
+        Self {
+            gene_input: String::new(),
+            last_loaded_gene: String::new(),
+            selected_tx: String::new(),
+            tx_list: Vec::new(),
+            muts_input: String::new(),
+            status: String::new(),
+            busy: false,
+            card: None,
+            active_site_idx: 0,
+            view_mode: MutViewMode::CardFlow,
+            show_full_seq_diff: false,
+            canvas: CardCanvasState::default(),
+        }
+    }
 }
 
 const MUT_EXAMPLES: [(&str, &str, &str); 4] = [
@@ -96,6 +156,17 @@ const MUT_EXAMPLES: [(&str, &str, &str); 4] = [
     ("④ 多位点单点：FG2G33560 · 125C>G, 300C>T", "FG2G33560", "125C>G, 300C>T"),
 ];
 
+fn mut_default_layout(canvas: &mut CardCanvasState, key: &str) {
+    canvas.layout_key = key.to_string();
+    canvas.positions.clear();
+    canvas.positions.insert("7F".to_string(), Pos2::new(14.0, 18.0));
+    canvas.positions.insert("MutR".to_string(), Pos2::new(294.0, 18.0));
+    canvas.positions.insert("MutF".to_string(), Pos2::new(594.0, 18.0));
+    canvas.positions.insert("8R".to_string(), Pos2::new(894.0, 18.0));
+    canvas.positions.insert("site".to_string(), Pos2::new(64.0, 294.0));
+    canvas.positions.insert("oepcr".to_string(), Pos2::new(554.0, 294.0));
+}
+
 fn marked_seq_job(seq: &str, idx1: usize, dark: bool) -> LayoutJob {
     let mut job = LayoutJob::default();
     let base_fg = if dark {
@@ -104,12 +175,12 @@ fn marked_seq_job(seq: &str, idx1: usize, dark: bool) -> LayoutJob {
         Color32::from_rgb(0x26, 0x33, 0x3F)
     };
     let normal_fmt = TextFormat {
-        font_id: FontId::monospace(12.0),
+        font_id: FontId::monospace(11.6),
         color: base_fg,
         ..Default::default()
     };
     let hi_fmt = TextFormat {
-        font_id: FontId::monospace(12.5),
+        font_id: FontId::monospace(12.2),
         color: if dark {
             Color32::from_rgb(0xFF, 0x8C, 0x91)
         } else {
@@ -149,6 +220,8 @@ impl MutTabState {
         self.tx_list.clear();
         self.selected_tx.clear();
         self.last_loaded_gene.clear();
+        self.active_site_idx = 0;
+        self.canvas.layout_key.clear();
     }
 
     pub fn set_tx_list(&mut self, list: Vec<TxSummary>, selected: &str) {
@@ -167,6 +240,7 @@ impl MutTabState {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         sample_gene: Option<&str>,
+        db_primers: &[DbPrimerOption],
         dark: bool,
     ) -> Vec<MutAction> {
         let mut actions = Vec::new();
@@ -327,7 +401,7 @@ impl MutTabState {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "采用等长重叠（完全反向互补）方案，构建突变片段时扩增 7F–Mut-R 与 Mut-F–8R；引物翼区严格沿基因组 DNA（含内含子）延伸，并自动估算产物长度。",
+                    "采用等长重叠（完全反向互补）方案，构建突变片段时扩增 7F–Mut-R 与 Mut-F–8R；支持卡片连线排版、候选引物下拉切换与 DNA/蛋白实时对照。",
                 )
                 .size(12.0)
                 .color(muted),
@@ -372,309 +446,1214 @@ impl MutTabState {
             }
         });
 
-        // Result card
-        if let Some(card) = &mut self.card {
-            ui.add_space(12.0);
-            theme::card_frame(dark).show(ui, |ui| {
-                let gene_name = card.result.gene.clone();
-                ui.horizontal_wrapped(|ui| {
-                    let r = &card.result;
-                    ui.label(
-                        RichText::new(format!("{} · 回补点突变", r.gene))
-                            .size(16.0)
-                            .strong()
-                            .color(if dark { Color32::WHITE } else { NAVY }),
-                    );
-                    theme::chip(ui, "等长重叠", OK_BG, OK_FG);
-                    theme::chip(ui, &r.tx, MK_BG, MK_FG);
-                    theme::chip(ui, &format!("{} 个位点", r.items.len()), IGN_BG, IGN_FG);
+        // Results area
+        if self.card.is_some() {
+            let item_tags: Vec<(String, String)> = self
+                .card
+                .as_ref()
+                .unwrap()
+                .result
+                .items
+                .iter()
+                .map(|it| (it.mut_tag.clone(), it.aa.label.clone()))
+                .collect();
+            if self.active_site_idx >= item_tags.len() {
+                self.active_site_idx = 0;
+            }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !r.svg.is_empty() {
-                            if theme::mini_btn(ui, "存 PNG", dark).clicked() {
-                                actions.push(MutAction::SavePng {
-                                    filename: format!("{}_点突变_模式图.png", r.gene),
-                                    svg: r.svg.clone(),
-                                });
-                            }
-                            if theme::mini_btn(ui, "存 SVG", dark).clicked() {
-                                actions.push(MutAction::SaveSvg {
-                                    filename: format!("{}_点突变_模式图.svg", r.gene),
-                                    svg: r.svg.clone(),
-                                });
-                            }
-                        }
-                        if theme::mini_btn(ui, "复制报告", dark).clicked() {
-                            actions.push(MutAction::CopyText(
-                                r.text.clone(),
-                                format!("已复制 {} 点突变报告", r.gene),
-                            ));
-                        }
-                        if theme::mini_btn(ui, "导入引物库", dark).clicked() {
-                            let mut primers = Vec::new();
-                            for item in &r.items {
-                                primers.push((
-                                    format!("{}_{}", r.gene, item.name_f),
-                                    item.pair.seq_f.clone(),
-                                ));
-                                primers.push((
-                                    format!("{}_{}", r.gene, item.name_r),
-                                    item.pair.seq_r.clone(),
-                                ));
-                            }
-                            actions.push(MutAction::SendToDatabase {
-                                gene: r.gene.clone(),
-                                primers,
-                            });
-                        }
-                        if theme::mini_btn(ui, "发送 CDS 到序列管理", dark)
-                            .on_hover_text("将剪接后的 CDS 5'→3' 序列发送到「序列管理」")
-                            .clicked()
-                        {
-                            actions.push(MutAction::SendCdsToManager {
-                                name: format!("{}_{}_CDS", r.gene, r.tx),
-                                chrom: r.chrom.clone(),
-                                segs: r.segs.clone(),
-                                strand: r.strand.clone(),
-                                desc: format!(
-                                    "{} ({}) spliced CDS {}:{}-{} ({})",
-                                    r.gene, r.tx, r.chrom, r.start, r.end, r.strand
-                                ),
-                            });
-                        }
-                        if theme::mini_btn(ui, "发送基因到序列管理", dark)
-                            .on_hover_text("将目标基因全长（含内含子）发送到「序列管理」")
-                            .clicked()
-                        {
-                            actions.push(MutAction::SendGenomicToManager {
-                                name: format!("{}_genomic", r.gene),
-                                chrom: r.chrom.clone(),
-                                start: r.start,
-                                end: r.end,
-                                strand: r.strand.clone(),
-                                desc: format!(
-                                    "{} genomic {}:{}-{} ({})",
-                                    r.gene, r.chrom, r.start, r.end, r.strand
-                                ),
-                            });
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                ui.separator();
-
-                // One-click 2D fold review bar for all mutation primers
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("2D 折叠复核：")
-                            .size(12.0)
-                            .color(theme::muted_color(dark))
-                            .strong(),
-                    );
-                    for item in &card.result.items {
-                        if theme::mini_btn(ui, &item.name_f, dark)
-                            .on_hover_text(format!(
-                                "{}_{}: {}\nTm = {:.1}°C · 点击载入 Zuker MFE 2D 折叠图",
-                                card.result.gene, item.name_f, item.pair.seq_f, item.pair.tm_full
-                            ))
-                            .clicked()
-                        {
-                            actions.push(MutAction::FoldReview {
-                                name: format!("{}_{}", card.result.gene, item.name_f),
-                                seq: item.pair.seq_f.clone(),
-                                partner_seq: Some(item.pair.seq_r.clone()),
-                            });
-                        }
-                        if theme::mini_btn(ui, &item.name_r, dark)
-                            .on_hover_text(format!(
-                                "{}_{}: {}\nTm = {:.1}°C · 点击载入 Zuker MFE 2D 折叠图",
-                                card.result.gene, item.name_r, item.pair.seq_r, item.pair.tm_full
-                            ))
-                            .clicked()
-                        {
-                            actions.push(MutAction::FoldReview {
-                                name: format!("{}_{}", card.result.gene, item.name_r),
-                                seq: item.pair.seq_r.clone(),
-                                partner_seq: Some(item.pair.seq_f.clone()),
-                            });
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                if !item_tags.is_empty() {
+                    ui.label(RichText::new("突变位点：").size(12.5).strong().color(muted));
+                    for (si, (tag, aa_lbl)) in item_tags.iter().enumerate() {
+                        let short_aa: String = aa_lbl.chars().take(18).collect();
+                        let lbl = format!("#{} {} ({})", si + 1, tag, short_aa);
+                        if ui.selectable_label(self.active_site_idx == si, lbl).clicked() {
+                            self.active_site_idx = si;
                         }
                     }
-                });
-
-                if let Some(tex) = card.ensure_texture(ctx) {
-                    let size = tex.size_vec2();
-                    let display_w = ui.available_width().clamp(200.0, 1120.0);
-                    let display_h = if size.x > 0.0 {
-                        display_w * (size.y / size.x)
-                    } else {
-                        220.0
-                    };
-                    ui.add_space(6.0);
-                    let resp = ui
-                        .add(
-                            egui::Image::new((tex.id(), egui::vec2(display_w, display_h)))
-                                .corner_radius(CornerRadius::same(6))
-                                .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text("点击放大查看模式图");
-                    if resp.clicked() {
-                        actions.push(MutAction::ZoomSvg {
-                            title: format!("{} 点突变模式图", gene_name),
-                            texture: tex.clone(),
-                        });
-                    }
-                    ui.add_space(8.0);
                 }
-
-                // Styled table
-                let r = &card.result;
-                egui::ScrollArea::horizontal()
-                    .id_salt("mut_tbl_scroll")
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        egui::Grid::new("mut_tbl_grid")
-                            .striped(true)
-                            .spacing([14.0, 8.0])
-                            .min_col_width(56.0)
-                            .show(ui, |ui| {
-                                let headers = [
-                                    "引物",
-                                    "突变 / 蛋白变化",
-                                    "序列（红字为突变位点）",
-                                    "长度 / 重叠",
-                                    "结合WT Tm / 全长Tm",
-                                    "预计片段 / 建议Ta",
-                                ];
-                                for h in headers {
-                                    ui.label(
-                                        RichText::new(h)
-                                            .size(12.3)
-                                            .strong()
-                                            .color(if dark {
-                                                theme::TEXT_DARK
-                                            } else {
-                                                Color32::from_rgb(0x33, 0x40, 0x4D)
-                                            }),
-                                    );
-                                }
-                                ui.end_row();
-
-                                for it in &r.items {
-                                    let p = &it.pair;
-                                    // Forward row
-                                    ui.label(RichText::new(&it.name_f).strong().size(12.5));
-                                    ui.vertical(|ui| {
-                                        ui.label(RichText::new(&it.mut_tag).size(12.2));
-                                        ui.label(RichText::new(&it.aa.label).size(11.3).color(muted));
-                                    });
-                                    ui.add(
-                                        egui::Label::new(marked_seq_job(
-                                            &p.seq_f,
-                                            p.mut_idx_f,
-                                            dark,
-                                        ))
-                                        .selectable(true),
-                                    );
-                                    ui.label(RichText::new(format!("{} / {} nt", p.len, p.len)).size(12.2));
-                                    ui.vertical(|ui| {
-                                        ui.label(RichText::new(format!("{:.1}℃", p.tm_wt_f)).strong().size(12.2));
-                                        ui.label(
-                                            RichText::new(format!("全长 {:.1}℃", p.tm_full))
-                                                .size(11.3)
-                                                .color(muted),
-                                        );
-                                    });
-                                    if let Some(rl) = it.right_len {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("{}–8R {} bp", it.name_f, rl))
-                                                    .size(12.2),
-                                            );
-                                            if let Some(ta) = it.ta_right {
-                                                ui.label(
-                                                    RichText::new(format!("Ta ≈ {:.1}℃", ta))
-                                                        .size(11.3)
-                                                        .color(muted),
-                                                );
-                                            }
-                                        });
-                                    } else {
-                                        ui.label("—");
-                                    }
-                                    ui.end_row();
-
-                                    // Reverse row
-                                    ui.label(RichText::new(&it.name_r).strong().size(12.5));
-                                    ui.label(RichText::new("反向互补").size(11.6).color(muted));
-                                    ui.add(
-                                        egui::Label::new(marked_seq_job(
-                                            &p.seq_r,
-                                            p.mut_idx_r,
-                                            dark,
-                                        ))
-                                        .selectable(true),
-                                    );
-                                    ui.label(RichText::new(format!("{} / {} nt", p.len, p.len)).size(12.2));
-                                    ui.vertical(|ui| {
-                                        ui.label(RichText::new(format!("{:.1}℃", p.tm_wt_r)).strong().size(12.2));
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "全长 {:.1}℃ · GC {:.1}%",
-                                                p.tm_full, p.gc
-                                            ))
-                                            .size(11.3)
-                                            .color(muted),
-                                        );
-                                    });
-                                    if let Some(ll) = it.left_len {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("7F–{} {} bp", it.name_r, ll))
-                                                    .size(12.2),
-                                            );
-                                            if let Some(ta) = it.ta_left {
-                                                ui.label(
-                                                    RichText::new(format!("Ta ≈ {:.1}℃", ta))
-                                                        .size(11.3)
-                                                        .color(muted),
-                                                );
-                                            }
-                                        });
-                                    } else {
-                                        ui.label("—");
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
-
-                ui.add_space(10.0);
-                theme::code_frame(dark, false).show(ui, |ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("mut_txt_scroll")
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&r.text)
-                                        .monospace()
-                                        .size(12.2)
-                                        .color(if dark {
-                                            theme::TEXT_DARK
-                                        } else {
-                                            Color32::from_rgb(0x26, 0x33, 0x3F)
-                                        }),
-                                )
-                                .selectable(true)
-                                .wrap_mode(egui::TextWrapMode::Extend),
-                            );
-                        });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.selectable_value(
+                        &mut self.view_mode,
+                        MutViewMode::ClassicTable,
+                        "📄 经典表格与报告",
+                    );
+                    ui.selectable_value(
+                        &mut self.view_mode,
+                        MutViewMode::CardFlow,
+                        "🗂 卡片连线画布",
+                    );
                 });
             });
+
+            // Always show the prominent DNA & Protein Comparison Panel above the canvas/table
+            if let Some(card) = &self.card {
+                if let Some(item) = card.result.items.get(self.active_site_idx) {
+                    ui.add_space(6.0);
+                    draw_dna_protein_comparison_panel(
+                        ui,
+                        &card.result,
+                        item,
+                        &mut self.show_full_seq_diff,
+                        dark,
+                    );
+                }
+            }
+
+            match self.view_mode {
+                MutViewMode::CardFlow => {
+                    self.render_card_flow(ctx, ui, db_primers, dark, &mut actions);
+                }
+                MutViewMode::ClassicTable => {
+                    if let Some(card) = &mut self.card {
+                        ui.add_space(8.0);
+                        render_classic_mut_card(ctx, ui, card, dark, &mut actions);
+                    }
+                }
+            }
         }
 
         actions
     }
+
+    fn render_card_flow(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        db_primers: &[DbPrimerOption],
+        dark: bool,
+        actions: &mut Vec<MutAction>,
+    ) {
+        let Some(card) = &mut self.card else {
+            return;
+        };
+        let r = card.result.clone();
+        let item_idx = self.active_site_idx.min(r.items.len().saturating_sub(1));
+        let Some(item) = r.items.get(item_idx).cloned() else {
+            return;
+        };
+        let tex_opt = card.ensure_texture(ctx).cloned();
+
+        let layout_key = format!("mut_{}_{}_{}", r.gene, r.tx, item.idx);
+        if self.canvas.layout_key != layout_key {
+            mut_default_layout(&mut self.canvas, &layout_key);
+        }
+
+        ui.add_space(8.0);
+        let mut auto_layout = false;
+        let mut export_wb = false;
+        draw_canvas_toolbar(
+            ui,
+            &mut self.canvas,
+            &format!(
+                "🗂 {} ({}) · {} 点突变重叠延伸卡片连线图",
+                r.gene, r.tx, item.mut_tag
+            ),
+            dark,
+            &mut auto_layout,
+            &mut export_wb,
+        );
+        if auto_layout {
+            mut_default_layout(&mut self.canvas, &layout_key);
+        }
+        if export_wb {
+            actions.push(MutAction::ExportGraphToWhiteboard { item_idx });
+        }
+
+        ui.add_space(4.0);
+        let canvas_w = ui.available_width().max(640.0);
+        let canvas_h = 520.0_f32;
+        let (canvas_rect, bg_resp) =
+            ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), Sense::drag());
+
+        if bg_resp.dragged() && self.canvas.dragging_card.is_none() {
+            self.canvas.pan += bg_resp.drag_delta();
+        }
+
+        let painter = ui.painter_at(canvas_rect);
+        draw_dot_grid(&painter, canvas_rect, self.canvas.pan, self.canvas.zoom, dark);
+
+        // Pre-seed default sizes
+        self.canvas
+            .sizes
+            .entry("7F".to_string())
+            .or_insert(Vec2::new(260.0, 224.0));
+        self.canvas
+            .sizes
+            .entry("MutR".to_string())
+            .or_insert(Vec2::new(280.0, 232.0));
+        self.canvas
+            .sizes
+            .entry("MutF".to_string())
+            .or_insert(Vec2::new(280.0, 232.0));
+        self.canvas
+            .sizes
+            .entry("8R".to_string())
+            .or_insert(Vec2::new(260.0, 224.0));
+        self.canvas
+            .sizes
+            .entry("site".to_string())
+            .or_insert(Vec2::new(450.0, 192.0));
+        self.canvas
+            .sizes
+            .entry("oepcr".to_string())
+            .or_insert(Vec2::new(560.0, 192.0));
+
+        let edges = build_mut_flow_edges(&item);
+        for e in &edges {
+            let src_r = self
+                .canvas
+                .card_screen_rect(canvas_rect.min, &e.from, Vec2::new(270.0, 220.0));
+            let dst_r = self
+                .canvas
+                .card_screen_rect(canvas_rect.min, &e.to, Vec2::new(270.0, 220.0));
+            draw_flow_edge(&painter, src_r, dst_r, e, dark);
+        }
+
+        let active_cand_idx = item
+            .candidates
+            .iter()
+            .position(|c| c.seq_f.eq_ignore_ascii_case(&item.pair.seq_f));
+
+        // 1. Card 7F (Outer Forward)
+        {
+            let f7 = r.f7.clone();
+            let badge = f7
+                .as_ref()
+                .map(|x| format!("{} nt · {:.1}°C", x.seq.len(), x.tm))
+                .unwrap_or_else(|| "未自动获取".to_string());
+            let mut menu_actions = Vec::new();
+            draw_flow_card(
+                ui,
+                canvas_rect,
+                &mut self.canvas,
+                "7F",
+                "7F · 上游外侧正向",
+                &badge,
+                FlowAccent::Green,
+                260.0,
+                224.0,
+                dark,
+                |ui| {
+                    let muted = theme::muted_color(dark);
+                    let cur_lbl = f7
+                        .as_ref()
+                        .map(|x| format!("{} ({:.1}°C)", x.name, x.tm))
+                        .unwrap_or_else(|| "从引物库选择 7F…".to_string());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("选引物:").size(11.0).color(muted));
+                        egui::ComboBox::from_id_salt(("mut_7f_combo", &r.gene, item.idx))
+                            .selected_text(RichText::new(cur_lbl).size(11.2))
+                            .width(190.0)
+                            .show_ui(ui, |ui| {
+                                if db_primers.is_empty() {
+                                    ui.label(RichText::new("引物库暂无引物").size(11.0).color(muted));
+                                } else {
+                                    ui.label(
+                                        RichText::new("从引物库替换 7F")
+                                            .size(10.8)
+                                            .color(muted)
+                                            .strong(),
+                                    );
+                                    for dbp in db_primers {
+                                        let lbl = format!(
+                                            "📚 {} ({}nt · {:.1}°C)",
+                                            dbp.name,
+                                            dbp.sequence.len(),
+                                            dbp.tm_est
+                                        );
+                                        let is_cur = f7
+                                            .as_ref()
+                                            .map_or(false, |x| x.seq.eq_ignore_ascii_case(&dbp.sequence));
+                                        if ui.selectable_label(is_cur, lbl).clicked() && !is_cur {
+                                            actions.push(MutAction::SelectDbOuter {
+                                                is_7f: true,
+                                                name: dbp.name.clone(),
+                                                seq: dbp.sequence.clone(),
+                                                tm: dbp.tm_est,
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    if let Some(ref f7r) = f7 {
+                        egui::Frame::new()
+                            .fill(if dark {
+                                Color32::from_rgb(20, 24, 32)
+                            } else {
+                                Color32::from_rgb(246, 249, 253)
+                            })
+                            .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(6, 4))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::horizontal()
+                                    .id_salt(("mut_7f_seq", item.idx))
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&f7r.seq).monospace().size(11.3),
+                                            )
+                                            .selectable(true)
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                        );
+                                    });
+                            });
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Tm {:.1}°C · 坐标 {}–{}",
+                                f7r.tm, f7r.g_start, f7r.g_end
+                            ))
+                            .size(10.8)
+                            .color(muted),
+                        );
+                        if let Some(ta) = item.ta_left {
+                            ui.label(
+                                RichText::new(format!("与 {} 建议 Ta ≈ {:.1}°C", item.name_r, ta))
+                                    .size(10.8)
+                                    .color(muted),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        draw_primer_card_menu(
+                            ui,
+                            &format!("{}_{}", r.gene, f7r.name),
+                            &f7r.seq,
+                            None,
+                            PrimerStrand::Sense,
+                            Some(item.pair.seq_r.clone()),
+                            &format!("Mut {} outer 7F", r.gene),
+                            dark,
+                            &mut menu_actions,
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("未自动获取 7F，可通过上方下拉从引物库指定。")
+                                .size(11.2)
+                                .color(muted),
+                        );
+                    }
+                },
+            );
+            for ma in menu_actions {
+                actions.push(MutAction::PrimerMenu(ma));
+            }
+        }
+
+        // 2. Card Mut-R (Overlap Reverse Primer)
+        {
+            let p = &item.pair;
+            let badge = format!("{} nt · WT {:.1}°C", p.len, p.tm_wt_r);
+            let mut menu_actions = Vec::new();
+            draw_flow_card(
+                ui,
+                canvas_rect,
+                &mut self.canvas,
+                "MutR",
+                &format!("{} · 突变反向 (与 7F 配对)", item.name_r),
+                &badge,
+                FlowAccent::Red,
+                280.0,
+                232.0,
+                dark,
+                |ui| {
+                    let muted = theme::muted_color(dark);
+                    draw_mut_candidate_combo(
+                        ui,
+                        ("mut_r_cand_combo", &r.gene, item.idx),
+                        &item,
+                        active_cand_idx,
+                        item_idx,
+                        dark,
+                        actions,
+                    );
+                    ui.add_space(3.0);
+                    egui::Frame::new()
+                        .fill(if dark {
+                            Color32::from_rgb(20, 24, 32)
+                        } else {
+                            Color32::from_rgb(246, 249, 253)
+                        })
+                        .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(6, 4))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("mut_r_seq_box", item.idx))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(marked_seq_job(&p.seq_r, p.mut_idx_r, dark))
+                                            .selectable(true)
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                    );
+                                });
+                        });
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "WT Tm {:.1}°C · 全长 {:.1}°C · GC {:.1}%",
+                            p.tm_wt_r, p.tm_full, p.gc
+                        ))
+                        .size(10.8)
+                        .color(muted),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "翼长 {}/{} nt · HP {:.2} · HD {:.2}",
+                            p.left_len, p.right_len, p.hp, p.hd
+                        ))
+                        .size(10.6)
+                        .color(muted),
+                    );
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(2.0);
+                    draw_primer_card_menu(
+                        ui,
+                        &format!("{}_{}", r.gene, item.name_r),
+                        &p.seq_r,
+                        None,
+                        PrimerStrand::AntiSense,
+                        r.f7.as_ref().map(|x| x.seq.clone()).or_else(|| Some(p.seq_f.clone())),
+                        &format!("{} {} ({})", r.gene, item.mut_tag, item.aa.label),
+                        dark,
+                        &mut menu_actions,
+                    );
+                },
+            );
+            for ma in menu_actions {
+                actions.push(MutAction::PrimerMenu(ma));
+            }
+        }
+
+        // 3. Card Mut-F (Overlap Forward Primer)
+        {
+            let p = &item.pair;
+            let badge = format!("{} nt · WT {:.1}°C", p.len, p.tm_wt_f);
+            let mut menu_actions = Vec::new();
+            draw_flow_card(
+                ui,
+                canvas_rect,
+                &mut self.canvas,
+                "MutF",
+                &format!("{} · 突变正向 (与 8R 配对)", item.name_f),
+                &badge,
+                FlowAccent::Red,
+                280.0,
+                232.0,
+                dark,
+                |ui| {
+                    let muted = theme::muted_color(dark);
+                    draw_mut_candidate_combo(
+                        ui,
+                        ("mut_f_cand_combo", &r.gene, item.idx),
+                        &item,
+                        active_cand_idx,
+                        item_idx,
+                        dark,
+                        actions,
+                    );
+                    ui.add_space(3.0);
+                    egui::Frame::new()
+                        .fill(if dark {
+                            Color32::from_rgb(20, 24, 32)
+                        } else {
+                            Color32::from_rgb(246, 249, 253)
+                        })
+                        .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(6, 4))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("mut_f_seq_box", item.idx))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(marked_seq_job(&p.seq_f, p.mut_idx_f, dark))
+                                            .selectable(true)
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                    );
+                                });
+                        });
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "WT Tm {:.1}°C · 全长 {:.1}°C · GC {:.1}%",
+                            p.tm_wt_f, p.tm_full, p.gc
+                        ))
+                        .size(10.8)
+                        .color(muted),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "翼长 {}/{} nt · HP {:.2} · HD {:.2}",
+                            p.left_len, p.right_len, p.hp, p.hd
+                        ))
+                        .size(10.6)
+                        .color(muted),
+                    );
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(2.0);
+                    draw_primer_card_menu(
+                        ui,
+                        &format!("{}_{}", r.gene, item.name_f),
+                        &p.seq_f,
+                        None,
+                        PrimerStrand::Sense,
+                        r.r8.as_ref().map(|x| x.seq.clone()).or_else(|| Some(p.seq_r.clone())),
+                        &format!("{} {} ({})", r.gene, item.mut_tag, item.aa.label),
+                        dark,
+                        &mut menu_actions,
+                    );
+                },
+            );
+            for ma in menu_actions {
+                actions.push(MutAction::PrimerMenu(ma));
+            }
+        }
+
+        // 4. Card 8R (Outer Reverse)
+        {
+            let r8 = r.r8.clone();
+            let badge = r8
+                .as_ref()
+                .map(|x| format!("{} nt · {:.1}°C", x.seq.len(), x.tm))
+                .unwrap_or_else(|| "未自动获取".to_string());
+            let mut menu_actions = Vec::new();
+            draw_flow_card(
+                ui,
+                canvas_rect,
+                &mut self.canvas,
+                "8R",
+                "8R · 下游外侧反向",
+                &badge,
+                FlowAccent::Blue,
+                260.0,
+                224.0,
+                dark,
+                |ui| {
+                    let muted = theme::muted_color(dark);
+                    let cur_lbl = r8
+                        .as_ref()
+                        .map(|x| format!("{} ({:.1}°C)", x.name, x.tm))
+                        .unwrap_or_else(|| "从引物库选择 8R…".to_string());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("选引物:").size(11.0).color(muted));
+                        egui::ComboBox::from_id_salt(("mut_8r_combo", &r.gene, item.idx))
+                            .selected_text(RichText::new(cur_lbl).size(11.2))
+                            .width(190.0)
+                            .show_ui(ui, |ui| {
+                                if db_primers.is_empty() {
+                                    ui.label(RichText::new("引物库暂无引物").size(11.0).color(muted));
+                                } else {
+                                    ui.label(
+                                        RichText::new("从引物库替换 8R")
+                                            .size(10.8)
+                                            .color(muted)
+                                            .strong(),
+                                    );
+                                    for dbp in db_primers {
+                                        let lbl = format!(
+                                            "📚 {} ({}nt · {:.1}°C)",
+                                            dbp.name,
+                                            dbp.sequence.len(),
+                                            dbp.tm_est
+                                        );
+                                        let is_cur = r8
+                                            .as_ref()
+                                            .map_or(false, |x| x.seq.eq_ignore_ascii_case(&dbp.sequence));
+                                        if ui.selectable_label(is_cur, lbl).clicked() && !is_cur {
+                                            actions.push(MutAction::SelectDbOuter {
+                                                is_7f: false,
+                                                name: dbp.name.clone(),
+                                                seq: dbp.sequence.clone(),
+                                                tm: dbp.tm_est,
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    if let Some(ref r8r) = r8 {
+                        egui::Frame::new()
+                            .fill(if dark {
+                                Color32::from_rgb(20, 24, 32)
+                            } else {
+                                Color32::from_rgb(246, 249, 253)
+                            })
+                            .stroke(Stroke::new(1.0_f32, theme::border_color(dark)))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(6, 4))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::horizontal()
+                                    .id_salt(("mut_8r_seq", item.idx))
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&r8r.seq).monospace().size(11.3),
+                                            )
+                                            .selectable(true)
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                        );
+                                    });
+                            });
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Tm {:.1}°C · 坐标 {}–{}",
+                                r8r.tm, r8r.g_start, r8r.g_end
+                            ))
+                            .size(10.8)
+                            .color(muted),
+                        );
+                        if let Some(ta) = item.ta_right {
+                            ui.label(
+                                RichText::new(format!("与 {} 建议 Ta ≈ {:.1}°C", item.name_f, ta))
+                                    .size(10.8)
+                                    .color(muted),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        draw_primer_card_menu(
+                            ui,
+                            &format!("{}_{}", r.gene, r8r.name),
+                            &r8r.seq,
+                            None,
+                            PrimerStrand::AntiSense,
+                            Some(item.pair.seq_f.clone()),
+                            &format!("Mut {} outer 8R", r.gene),
+                            dark,
+                            &mut menu_actions,
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("未自动获取 8R，可通过上方下拉从引物库指定。")
+                                .size(11.2)
+                                .color(muted),
+                        );
+                    }
+                },
+            );
+            for ma in menu_actions {
+                actions.push(MutAction::PrimerMenu(ma));
+            }
+        }
+
+        // 5. Card Site Summary (DNA & Protein Digest)
+        draw_flow_card(
+            ui,
+            canvas_rect,
+            &mut self.canvas,
+            "site",
+            &format!("🧬 突变位点 DNA / 蛋白对照 · {}", item.mut_tag),
+            &item.aa.kind,
+            FlowAccent::Purple,
+            450.0,
+            192.0,
+            dark,
+            |ui| {
+                let muted = theme::muted_color(dark);
+                ui.label(
+                    RichText::new(format!(
+                        "DNA 密码子：{} (WT)  →  {} (Mut)  [CDS 第 {} nt · 基因组 {}:{}]",
+                        item.aa.wt_codon, item.aa.mut_codon, item.pos, r.chrom, item.g_pos
+                    ))
+                    .size(11.6)
+                    .monospace()
+                    .strong(),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "蛋白变化：{} (第 {} 位密码子) · 距剪接边界 {} bp",
+                        item.aa.label, item.aa.codon_pos, item.splice_dist
+                    ))
+                    .size(11.6),
+                );
+                if let Some(comp) = &item.seq_comparison {
+                    ui.label(
+                        RichText::new(format!(
+                            "理化性质：{} → {}",
+                            comp.wt_prop, comp.mut_prop
+                        ))
+                        .size(11.2)
+                        .color(muted),
+                    );
+                }
+                if !item.notes.is_empty() {
+                    ui.label(
+                        RichText::new(format!("提示：{}", item.notes.join("；")))
+                            .size(10.8)
+                            .color(muted),
+                    );
+                }
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                    if ui.small_button("🧬 发送 WT CDS 到序列管理").clicked() {
+                        actions.push(MutAction::SendCdsToManager {
+                            name: format!("{}_{}_WT_CDS", r.gene, r.tx),
+                            chrom: r.chrom.clone(),
+                            segs: r.segs.clone(),
+                            strand: r.strand.clone(),
+                            desc: format!("{} ({}) WT CDS", r.gene, r.tx),
+                        });
+                    }
+                    if !r.mut_cds_all.is_empty() && ui.small_button("🧬 发送突变 CDS 到序列管理").clicked() {
+                        actions.push(MutAction::SendMutCdsToManager {
+                            name: format!("{}_{}_MUT_CDS", r.gene, r.tx),
+                            seq: r.mut_cds_all.clone(),
+                            desc: format!("{} ({}) Mutated CDS ({})", r.gene, r.tx, item.mut_tag),
+                        });
+                    }
+                    if ui.small_button("🧬 基因组全长→序列管理").clicked() {
+                        actions.push(MutAction::SendGenomicToManager {
+                            name: format!("{}_genomic", r.gene),
+                            chrom: r.chrom.clone(),
+                            start: r.start,
+                            end: r.end,
+                            strand: r.strand.clone(),
+                            desc: format!("{} genomic {}:{}-{} ({})", r.gene, r.chrom, r.start, r.end, r.strand),
+                        });
+                    }
+                });
+            },
+        );
+
+        // 6. Card OE-PCR Assembly Result
+        draw_flow_card(
+            ui,
+            canvas_rect,
+            &mut self.canvas,
+            "oepcr",
+            "🧪 重叠延伸 PCR (OE-PCR) 产物与操作",
+            &item
+                .full_len
+                .map(|l| format!("全长 {} bp", l))
+                .unwrap_or_else(|| "等长重叠".to_string()),
+            FlowAccent::Teal,
+            560.0,
+            192.0,
+            dark,
+            |ui| {
+                let muted = theme::muted_color(dark);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(ll) = item.left_len {
+                        theme::chip(
+                            ui,
+                            &format!(
+                                "左片段 7F–{}: {} bp (Ta {:.1}°C)",
+                                item.name_r,
+                                ll,
+                                item.ta_left.unwrap_or(58.0)
+                            ),
+                            OK_BG,
+                            OK_FG,
+                        );
+                    }
+                    if let Some(rl) = item.right_len {
+                        theme::chip(
+                            ui,
+                            &format!(
+                                "右片段 {}–8R: {} bp (Ta {:.1}°C)",
+                                item.name_f,
+                                rl,
+                                item.ta_right.unwrap_or(58.0)
+                            ),
+                            MK_BG,
+                            MK_FG,
+                        );
+                    }
+                    theme::chip(
+                        ui,
+                        &format!("重叠区: {} nt · Tm {:.1}°C", item.pair.len, item.pair.tm_full),
+                        IGN_BG,
+                        IGN_FG,
+                    );
+                });
+                if let (Some(dl), Some(dr)) = (item.dtm_left, item.dtm_right) {
+                    ui.label(
+                        RichText::new(format!(
+                            "退火温差：左臂 ΔTm {:+.1}°C · 右臂 ΔTm {:+.1}°C · 融合产物 7F–8R = {} bp",
+                            dl,
+                            dr,
+                            item.full_len.unwrap_or(0)
+                        ))
+                        .size(11.3)
+                        .color(muted),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.5, 3.5);
+                    if ui.small_button("📥 全部引物导入引物库").clicked() {
+                        let mut primers = Vec::new();
+                        if let Some(ref f7r) = r.f7 {
+                            primers.push((format!("{}_{}", r.gene, f7r.name), f7r.seq.clone()));
+                        }
+                        for it in &r.items {
+                            primers.push((format!("{}_{}", r.gene, it.name_f), it.pair.seq_f.clone()));
+                            primers.push((format!("{}_{}", r.gene, it.name_r), it.pair.seq_r.clone()));
+                        }
+                        if let Some(ref r8r) = r.r8 {
+                            primers.push((format!("{}_{}", r.gene, r8r.name), r8r.seq.clone()));
+                        }
+                        actions.push(MutAction::SendToDatabase {
+                            gene: r.gene.clone(),
+                            primers,
+                        });
+                    }
+                    if let Some(tex) = &tex_opt {
+                        if ui.small_button("🔍 放大模式图").clicked() {
+                            actions.push(MutAction::ZoomSvg {
+                                title: format!("{} 点突变模式图", r.gene),
+                                texture: tex.clone(),
+                            });
+                        }
+                    }
+                    if ui.small_button("📋 复制报告").clicked() {
+                        actions.push(MutAction::CopyText(
+                            r.text.clone(),
+                            format!("已复制 {} 点突变报告", r.gene),
+                        ));
+                    }
+                    if !r.svg.is_empty() {
+                        if ui.small_button("💾 存 SVG").clicked() {
+                            actions.push(MutAction::SaveSvg {
+                                filename: format!("{}_点突变_模式图.svg", r.gene),
+                                svg: r.svg.clone(),
+                            });
+                        }
+                        if ui.small_button("🖼 存 PNG").clicked() {
+                            actions.push(MutAction::SavePng {
+                                filename: format!("{}_点突变_模式图.png", r.gene),
+                                svg: r.svg.clone(),
+                            });
+                        }
+                    }
+                });
+            },
+        );
+
+        // Collapsible classic table & schematic below
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(
+            RichText::new(format!("📊 展开 {} 点突变模式图、引物总表与文本报告", r.gene))
+                .size(12.5)
+                .strong(),
+        )
+        .id_salt(("mut_detail_collapse", &r.gene))
+        .default_open(false)
+        .show(ui, |ui| {
+            if let Some(card) = &mut self.card {
+                render_classic_mut_card(ctx, ui, card, dark, actions);
+            }
+        });
+    }
+}
+
+fn draw_mut_candidate_combo(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    item: &MutItem,
+    active_cand_idx: Option<usize>,
+    item_idx: usize,
+    dark: bool,
+    actions: &mut Vec<MutAction>,
+) {
+    let muted = theme::muted_color(dark);
+    let sel_lbl = match active_cand_idx {
+        Some(0) => format!("#1 ★最优 · {}nt ({}+1+{})", item.pair.len, item.pair.left_len, item.pair.right_len),
+        Some(ci) => format!("#{} 候选 · {}nt ({}+1+{})", ci + 1, item.pair.len, item.pair.left_len, item.pair.right_len),
+        None => format!("当前 · {}nt", item.pair.len),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("选方案:").size(11.0).color(muted));
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(RichText::new(sel_lbl).size(11.0))
+            .width(205.0)
+            .show_ui(ui, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "等长重叠候选对 ({} 组，F/R 联动切换)",
+                        item.candidates.len()
+                    ))
+                    .size(10.8)
+                    .color(muted)
+                    .strong(),
+                );
+                for (ci, cand) in item.candidates.iter().enumerate() {
+                    let rank = if ci == 0 {
+                        "#1 ★最优".to_string()
+                    } else {
+                        format!("#{} 候选", ci + 1)
+                    };
+                    let lbl = format!(
+                        "{} | {}nt ({}+1+{}) WT {:.1}/{:.1}°C 全长 {:.1}°C",
+                        rank,
+                        cand.len,
+                        cand.left_len,
+                        cand.right_len,
+                        cand.tm_wt_f,
+                        cand.tm_wt_r,
+                        cand.tm_full
+                    );
+                    let is_cur = active_cand_idx == Some(ci);
+                    if ui.selectable_label(is_cur, lbl).clicked() && !is_cur {
+                        actions.push(MutAction::SelectCandidatePair {
+                            item_idx,
+                            cand_idx: ci,
+                        });
+                    }
+                }
+            });
+    });
+}
+
+fn build_mut_flow_edges(item: &MutItem) -> Vec<FlowEdge> {
+    let mut edges = vec![
+        FlowEdge {
+            from: "7F".to_string(),
+            to: "MutR".to_string(),
+            label: item
+                .left_len
+                .map(|l| format!("左片段: {} bp", l))
+                .unwrap_or_else(|| "左臂 PCR".to_string()),
+            sublabel: item
+                .ta_left
+                .map(|t| format!("Ta {:.1}°C", t))
+                .unwrap_or_default(),
+            color: Color32::from_rgb(35, 155, 95),
+            bidirectional: false,
+            dashed: false,
+        },
+        FlowEdge {
+            from: "MutR".to_string(),
+            to: "MutF".to_string(),
+            label: format!("重叠 {} nt", item.pair.len),
+            sublabel: format!("Tm {:.1}°C", item.pair.tm_full),
+            color: Color32::from_rgb(205, 62, 58),
+            bidirectional: true,
+            dashed: false,
+        },
+        FlowEdge {
+            from: "MutF".to_string(),
+            to: "8R".to_string(),
+            label: item
+                .right_len
+                .map(|l| format!("右片段: {} bp", l))
+                .unwrap_or_else(|| "右臂 PCR".to_string()),
+            sublabel: item
+                .ta_right
+                .map(|t| format!("Ta {:.1}°C", t))
+                .unwrap_or_default(),
+            color: Color32::from_rgb(45, 120, 225),
+            bidirectional: false,
+            dashed: false,
+        },
+        FlowEdge {
+            from: "site".to_string(),
+            to: "MutF".to_string(),
+            label: format!("引入 {}", item.mut_tag),
+            sublabel: String::new(),
+            color: Color32::from_rgb(138, 84, 210),
+            bidirectional: false,
+            dashed: true,
+        },
+        FlowEdge {
+            from: "MutR".to_string(),
+            to: "oepcr".to_string(),
+            label: "左臂融合".to_string(),
+            sublabel: String::new(),
+            color: Color32::from_rgb(26, 146, 158),
+            bidirectional: false,
+            dashed: true,
+        },
+        FlowEdge {
+            from: "MutF".to_string(),
+            to: "oepcr".to_string(),
+            label: "右臂融合".to_string(),
+            sublabel: String::new(),
+            color: Color32::from_rgb(26, 146, 158),
+            bidirectional: false,
+            dashed: true,
+        },
+    ];
+    if let Some(full) = item.full_len {
+        edges.push(FlowEdge {
+            from: "site".to_string(),
+            to: "oepcr".to_string(),
+            label: format!("全长回补 {} bp", full),
+            sublabel: String::new(),
+            color: Color32::from_rgb(215, 140, 25),
+            bidirectional: false,
+            dashed: false,
+        });
+    }
+    edges
+}
+
+fn render_classic_mut_card(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    card: &mut MutCardState,
+    dark: bool,
+    actions: &mut Vec<MutAction>,
+) {
+    let muted = theme::muted_color(dark);
+    theme::card_frame(dark).show(ui, |ui| {
+        let gene_name = card.result.gene.clone();
+        ui.horizontal_wrapped(|ui| {
+            let r = &card.result;
+            ui.label(
+                RichText::new(format!("{} · 回补点突变", r.gene))
+                    .size(16.0)
+                    .strong()
+                    .color(if dark { Color32::WHITE } else { NAVY }),
+            );
+            theme::chip(ui, "等长重叠", OK_BG, OK_FG);
+            theme::chip(ui, &r.tx, MK_BG, MK_FG);
+            theme::chip(ui, &format!("{} 个位点", r.items.len()), IGN_BG, IGN_FG);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !r.svg.is_empty() {
+                    if theme::mini_btn(ui, "存 PNG", dark).clicked() {
+                        actions.push(MutAction::SavePng {
+                            filename: format!("{}_点突变_模式图.png", r.gene),
+                            svg: r.svg.clone(),
+                        });
+                    }
+                    if theme::mini_btn(ui, "存 SVG", dark).clicked() {
+                        actions.push(MutAction::SaveSvg {
+                            filename: format!("{}_点突变_模式图.svg", r.gene),
+                            svg: r.svg.clone(),
+                        });
+                    }
+                }
+                if theme::mini_btn(ui, "复制报告", dark).clicked() {
+                    actions.push(MutAction::CopyText(
+                        r.text.clone(),
+                        format!("已复制 {} 点突变报告", r.gene),
+                    ));
+                }
+                if theme::mini_btn(ui, "导入引物库", dark).clicked() {
+                    let mut primers = Vec::new();
+                    for item in &r.items {
+                        primers.push((
+                            format!("{}_{}", r.gene, item.name_f),
+                            item.pair.seq_f.clone(),
+                        ));
+                        primers.push((
+                            format!("{}_{}", r.gene, item.name_r),
+                            item.pair.seq_r.clone(),
+                        ));
+                    }
+                    actions.push(MutAction::SendToDatabase {
+                        gene: r.gene.clone(),
+                        primers,
+                    });
+                }
+                if theme::mini_btn(ui, "发送 CDS 到序列管理", dark).clicked() {
+                    actions.push(MutAction::SendCdsToManager {
+                        name: format!("{}_{}_CDS", r.gene, r.tx),
+                        chrom: r.chrom.clone(),
+                        segs: r.segs.clone(),
+                        strand: r.strand.clone(),
+                        desc: format!(
+                            "{} ({}) spliced CDS {}:{}-{} ({})",
+                            r.gene, r.tx, r.chrom, r.start, r.end, r.strand
+                        ),
+                    });
+                }
+                if theme::mini_btn(ui, "发送基因到序列管理", dark).clicked() {
+                    actions.push(MutAction::SendGenomicToManager {
+                        name: format!("{}_genomic", r.gene),
+                        chrom: r.chrom.clone(),
+                        start: r.start,
+                        end: r.end,
+                        strand: r.strand.clone(),
+                        desc: format!(
+                            "{} genomic {}:{}-{} ({})",
+                            r.gene, r.chrom, r.start, r.end, r.strand
+                        ),
+                    });
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+
+        if let Some(tex) = card.ensure_texture(ctx) {
+            let size = tex.size_vec2();
+            let display_w = ui.available_width().clamp(200.0, 1120.0);
+            let display_h = if size.x > 0.0 {
+                display_w * (size.y / size.x)
+            } else {
+                220.0
+            };
+            ui.add_space(6.0);
+            let resp = ui
+                .add(
+                    egui::Image::new((tex.id(), egui::vec2(display_w, display_h)))
+                        .corner_radius(CornerRadius::same(6))
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_text("点击放大查看模式图");
+            if resp.clicked() {
+                actions.push(MutAction::ZoomSvg {
+                    title: format!("{} 点突变模式图", gene_name),
+                    texture: tex.clone(),
+                });
+            }
+            ui.add_space(8.0);
+        }
+
+        // Styled table
+        let r = &card.result;
+        egui::ScrollArea::horizontal()
+            .id_salt("mut_tbl_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Grid::new("mut_tbl_grid")
+                    .striped(true)
+                    .spacing([14.0, 8.0])
+                    .min_col_width(56.0)
+                    .show(ui, |ui| {
+                        let headers = [
+                            "引物",
+                            "突变 / 蛋白变化",
+                            "序列（红字为突变位点）",
+                            "长度 / 重叠",
+                            "结合WT Tm / 全长Tm",
+                            "预计片段 / 建议Ta",
+                        ];
+                        for h in headers {
+                            ui.label(
+                                RichText::new(h)
+                                    .size(12.3)
+                                    .strong()
+                                    .color(if dark {
+                                        theme::TEXT_DARK
+                                    } else {
+                                        Color32::from_rgb(0x33, 0x40, 0x4D)
+                                    }),
+                            );
+                        }
+                        ui.end_row();
+
+                        for it in &r.items {
+                            let p = &it.pair;
+                            ui.label(RichText::new(&it.name_f).strong().size(12.5));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&it.mut_tag).size(12.2));
+                                ui.label(RichText::new(&it.aa.label).size(11.3).color(muted));
+                            });
+                            ui.add(
+                                egui::Label::new(marked_seq_job(&p.seq_f, p.mut_idx_f, dark))
+                                    .selectable(true),
+                            );
+                            ui.label(RichText::new(format!("{} / {} nt", p.len, p.len)).size(12.2));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(format!("{:.1}℃", p.tm_wt_f)).strong().size(12.2));
+                                ui.label(
+                                    RichText::new(format!("全长 {:.1}℃", p.tm_full))
+                                        .size(11.3)
+                                        .color(muted),
+                                );
+                            });
+                            if let Some(rl) = it.right_len {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}–8R {} bp", it.name_f, rl))
+                                            .size(12.2),
+                                    );
+                                    if let Some(ta) = it.ta_right {
+                                        ui.label(
+                                            RichText::new(format!("Ta ≈ {:.1}℃", ta))
+                                                .size(11.3)
+                                                .color(muted),
+                                        );
+                                    }
+                                });
+                            } else {
+                                ui.label("—");
+                            }
+                            ui.end_row();
+
+                            ui.label(RichText::new(&it.name_r).strong().size(12.5));
+                            ui.label(RichText::new("反向互补").size(11.6).color(muted));
+                            ui.add(
+                                egui::Label::new(marked_seq_job(&p.seq_r, p.mut_idx_r, dark))
+                                    .selectable(true),
+                            );
+                            ui.label(RichText::new(format!("{} / {} nt", p.len, p.len)).size(12.2));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(format!("{:.1}℃", p.tm_wt_r)).strong().size(12.2));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "全长 {:.1}℃ · GC {:.1}%",
+                                        p.tm_full, p.gc
+                                    ))
+                                    .size(11.3)
+                                    .color(muted),
+                                );
+                            });
+                            if let Some(ll) = it.left_len {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("7F–{} {} bp", it.name_r, ll))
+                                            .size(12.2),
+                                    );
+                                    if let Some(ta) = it.ta_left {
+                                        ui.label(
+                                            RichText::new(format!("Ta ≈ {:.1}℃", ta))
+                                                .size(11.3)
+                                                .color(muted),
+                                        );
+                                    }
+                                });
+                            } else {
+                                ui.label("—");
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+
+        ui.add_space(10.0);
+        theme::code_frame(dark, false).show(ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("mut_txt_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&r.text)
+                                .monospace()
+                                .size(12.2)
+                                .color(if dark {
+                                    theme::TEXT_DARK
+                                } else {
+                                    Color32::from_rgb(0x26, 0x33, 0x3F)
+                                }),
+                        )
+                        .selectable(true)
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                    );
+                });
+        });
+    });
 }

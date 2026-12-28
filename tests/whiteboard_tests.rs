@@ -236,3 +236,134 @@ fn disk_save_and_reload_roundtrip() {
     assert_eq!(reloaded.cards[0].annotation.mutation_note, "BamHI overhang");
     assert_eq!(reloaded.edges[0].label, "verified");
 }
+
+#[test]
+fn freeform_md_detection_and_highlight_annotations_roundtrip() {
+    use primerman::model::md_note::{
+        apply_highlight_annotation, demo_freeform_markdown, extract_annotations,
+        extract_dna_blocks, is_card_whiteboard_markdown, parse_markdown_blocks,
+        remove_annotation_by_index, strip_highlight_in_range, HighlightColor, MdBlock,
+    };
+
+    let demo = demo_freeform_markdown();
+    assert!(!is_card_whiteboard_markdown(&demo));
+    assert!(is_card_whiteboard_markdown(
+        &WhiteboardDoc::demo_board().to_markdown()
+    ));
+
+    let anns = extract_annotations(&demo);
+    assert_eq!(anns.len(), 3);
+    assert_eq!(anns[0].color, HighlightColor::Yellow);
+    assert!(anns[0].is_dna);
+    assert_eq!(anns[1].color, HighlightColor::Purple);
+    assert_eq!(anns[2].color, HighlightColor::Red);
+    assert!(anns[2].note.contains("c.55A>G"));
+
+    let blocks = extract_dna_blocks(&demo);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].lang, "dna");
+    assert_eq!(
+        blocks[0].rc_seq,
+        reverse_complement(&blocks[0].clean_seq)
+    );
+    assert_eq!(
+        blocks[0].comp_seq,
+        complement_seq(&blocks[0].clean_seq)
+    );
+
+    // Apply highlight + note on multibyte UTF-8 text and then strip/remove cleanly
+    let raw = "实验记录：核心引物 ATGAGCACTGAAAGCATGATCC 备忘";
+    let start_char = raw.find("ATGAGC").map(|b| raw[..b].chars().count()).unwrap();
+    let end_char = start_char + "ATGAGCACTGAAAGCATGATCC".chars().count();
+
+    let annotated = apply_highlight_annotation(
+        raw,
+        start_char,
+        end_char,
+        HighlightColor::Green,
+        "正向引物 Ta 58°C",
+    );
+    assert!(annotated.contains("==ATGAGCACTGAAAGCATGATCC==<!-- @note(green): 正向引物 Ta 58°C -->"));
+
+    let extracted = extract_annotations(&annotated);
+    assert_eq!(extracted.len(), 1);
+    assert_eq!(extracted[0].text, "ATGAGCACTGAAAGCATGATCC");
+    assert_eq!(extracted[0].color, HighlightColor::Green);
+    assert_eq!(extracted[0].note, "正向引物 Ta 58°C");
+    assert!(extracted[0].is_dna);
+
+    // Remove by index returns exact original text
+    let restored = remove_annotation_by_index(&annotated, 1);
+    assert_eq!(restored, raw);
+
+    // Strip across whole string also returns exact original text
+    let stripped = strip_highlight_in_range(&annotated, 0, annotated.chars().count());
+    assert_eq!(stripped, raw);
+
+    // Standalone DNA paragraph auto-detection in AST parser
+    let standalone_md = "# Test\n\nATGAGCACTGAAAGCATGATCC\n";
+    let ast = parse_markdown_blocks(standalone_md);
+    let has_standalone = ast.iter().any(|b| {
+        matches!(
+            b,
+            MdBlock::Paragraph {
+                standalone_dna: Some((c, _, rc)),
+                ..
+            } if c == "ATGAGCACTGAAAGCATGATCC" && rc == "GGATCATGCTTTCAGTGCTCAT"
+        )
+    });
+    assert!(has_standalone);
+}
+
+#[test]
+fn freeform_md_insert_rc_below_in_prose_and_dna_fence() {
+    use primerman::model::md_note::{insert_rc_below_query, insert_rc_below_range};
+
+    let prefs = Preferences::default();
+
+    // 1. Inside prose: inserts blockquote RC line directly below without modifying original line
+    let prose = "上游引物：ATGAGCACTGAAAGCATGATCC\n下游备注：待测序\n";
+    let (updated_prose, rc) =
+        insert_rc_below_query(prose, "ATGAGCACTGAAAGCATGATCC", true, &prefs)
+            .expect("insert_rc_below_query should succeed in prose");
+    assert_eq!(rc, "GGATCATGCTTTCAGTGCTCAT");
+    let lines: Vec<&str> = updated_prose.lines().collect();
+    assert_eq!(lines[0], "上游引物：ATGAGCACTGAAAGCATGATCC");
+    assert!(lines[1].contains("互补") && lines[1].contains("TACTCGTGACTTTCGTACTAGG"));
+    assert!(lines[2].contains("反向互补") && lines[2].contains("GGATCATGCTTTCAGTGCTCAT"));
+    assert_eq!(lines[3], "下游备注：待测序");
+
+    // 2. Inside ```dna fence: inserts `# 5'->3' RC:` comment line directly below sequence inside fence
+    let fenced = "# Seq\n\n```dna\nATGAGCACTGAAAGCATGATCC\n```\n";
+    let s = fenced
+        .find("ATGAGC")
+        .map(|b| fenced[..b].chars().count())
+        .unwrap();
+    let e = s + "ATGAGCACTGAAAGCATGATCC".chars().count();
+    let (updated_fenced, rc2) =
+        insert_rc_below_range(fenced, s, e, false, &prefs).expect("RC inside fence");
+    assert_eq!(rc2, "GGATCATGCTTTCAGTGCTCAT");
+    let flines: Vec<&str> = updated_fenced.lines().collect();
+    assert_eq!(flines[3], "ATGAGCACTGAAAGCATGATCC");
+    assert!(flines[4].starts_with("# 5'->3' RC: GGATCATGCTTTCAGTGCTCAT"));
+    assert_eq!(flines[5], "```");
+}
+
+#[test]
+fn parses_sample_freeform_note_example_without_forcing_cards() {
+    use primerman::model::md_note::{
+        extract_annotations, extract_dna_blocks, is_card_whiteboard_markdown,
+    };
+
+    let sample_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("sample_freeform_note.md");
+    let raw = std::fs::read_to_string(&sample_path).expect("sample_freeform_note.md should exist");
+    assert!(!is_card_whiteboard_markdown(&raw));
+    let anns = extract_annotations(&raw);
+    assert_eq!(anns.len(), 4);
+    let blocks = extract_dna_blocks(&raw);
+    assert_eq!(blocks.len(), 1);
+    assert!(!blocks[0].rc_seq.is_empty());
+}
+

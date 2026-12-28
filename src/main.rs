@@ -3,6 +3,13 @@
 use primerman::ui::app::PrimerManApp;
 
 fn main() -> eframe::Result<()> {
+    // Allow headless CLI/MCP invocation directly via `primerMAN <subcommand> ...`
+    // (on Windows release builds, prefer `primerman-cli` for attached console stdout/stdin).
+    if std::env::args_os().len() > 1 {
+        let code = primerman::cli::run_cli_from_env();
+        std::process::exit(code);
+    }
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])

@@ -451,7 +451,7 @@ fn draw_about(app: &mut PrimerManApp, ctx: &egui::Context) {
                 .id_salt("about_primerman_scroll")
                 .max_height(520.0)
                 .show(ui, |ui| {
-                    ui.heading("primerMAN v0.3.3");
+                    ui.heading("primerMAN v0.4.0");
                     ui.label(tr(
                         zh,
                         "Open-source pure-Rust + egui/eframe molecular biology workbench (MIT License; see exclusions below).",
@@ -460,8 +460,8 @@ fn draw_about(app: &mut PrimerManApp, ctx: &egui::Context) {
                     ui.add_space(4.0);
                     ui.label(tr(
                         zh,
-                        "Workflows: Primer Design & Search · Oligo Analysis & Zuker MFE 2D Folding · Split-Marker Knockout (1F–8R) · Point Mutation (Mut-F/Mut-R) · Multi-Track Genome Browser · Sanger .ab1 Trace Alignment · Markdown Whiteboard (.md).",
-                        "主要模块：引物设计与检索 · 寡核苷酸分析与 Zuker MFE 二维折叠 · 敲除引物（1F–8R）· 点突变引物（Mut-F/Mut-R）· 多轨基因组浏览 · Sanger .ab1 测序峰图比对 · Markdown 引物白板 (.md)。",
+                        "Workflows: Primer Design & Search · Oligo Analysis & Zuker MFE 2D Folding · Split-Marker Knockout (1F–8R) & Point Mutation Card-Flow · Multi-Track Genome Browser · Sanger .ab1 Trace Alignment · Plasmid Map & Auto-Annotation · Molecular Cloning Workbench (Digest/Gel, Golden Gate, Gibson, Gateway) · Freeform Markdown Note & Whiteboard (.md) · primerman-cli (36 AI tools + MCP server).",
+                        "主要模块：引物设计与检索 · 寡核苷酸分析与 Zuker MFE 二维折叠 · 敲除/点突变卡片流程（1F–8R / Mut-F/Mut-R）· 多轨基因组浏览 · Sanger .ab1 测序峰图比对 · 质粒图谱与自动注释 · 分子克隆工作台（酶切电泳模拟、Golden Gate、Gibson、Gateway）· 自由 Markdown 笔记与引物白板 (.md) · primerman-cli（36 项 AI 工具 + MCP 服务）。",
                     ));
 
                     ui.separator();
