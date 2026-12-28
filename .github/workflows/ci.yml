@@ -20,7 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Run test suite
-        run: cargo test
+        run: cargo test --no-fail-fast
 
       - name: Build release binaries
         run: cargo build --release --bin primerMAN --bin primerman-cli
@@ -41,7 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Run test suite
-        run: cargo test
+        run: cargo test --no-fail-fast
 
       - name: Build release binaries
         run: cargo build --release --bin primerMAN --bin primerman-cli

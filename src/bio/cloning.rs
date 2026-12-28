@@ -953,13 +953,14 @@ pub fn simulate_golden_gate(
         }
 
         // For inserts (linear): outer-most forward site (left) to outer-most reverse site (right)
-        // For circular acceptor vector: keep the backbone segment OUTSIDE the dropout cassette
-        // (from a reverse-oriented site cutting into backbone around to a forward-oriented site).
+        // For circular acceptor vector: excise the dropout cassette flanked by outward-facing sites
+        // and retain the backbone segment running from the forward site's downstream overhang around
+        // the circle to the reverse site's upstream overhang.
         let (left_cut, right_cut, internal_sites) = if part.is_vector_backbone {
-            let rev_cut = cuts.iter().find(|c| !c.fwd_site);
             let fwd_cut = cuts.iter().rev().find(|c| c.fwd_site);
-            let (lc, rc) = match (rev_cut, fwd_cut) {
-                (Some(r), Some(f)) => (r, f),
+            let rev_cut = cuts.iter().find(|c| !c.fwd_site);
+            let (lc, rc) = match (fwd_cut, rev_cut) {
+                (Some(f), Some(r)) => (f, r),
                 _ => (&cuts[cuts.len() - 1], &cuts[0]),
             };
             // On circular vector, backbone goes from lc.ov_start0 wrapping around to rc.ov_start0 + ov_len
@@ -1223,7 +1224,7 @@ pub fn demo_golden_gate_parts() -> Vec<GoldenGatePart> {
     let backbone_core = demo.sequence[1100..].replace("GGTCTC", "GGTCTG").replace("GAGACC", "CAGACC");
     // Circular acceptor vector with outward-facing BsaI sites flanking a short stuffer between CGCT and GGAG
     let vector_seq = format!(
-        "GGAGTAGAGACCCGATCGATCGATCGATCGGTCTCCGCT{}",
+        "GGAGTAGAGACCCGATCGATCGATCGATCGGTCTCACGCT{}",
         backbone_core
     );
     let prom_insert = "GCATGGTCTCA\
