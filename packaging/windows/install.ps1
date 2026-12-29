@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $appName = 'primerMAN'
-$appVersion = '0.4.4'
+$appVersion = '0.4.5'
 $publisher = 'zardda'
 $sourceDir = $PSScriptRoot
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\$appName"

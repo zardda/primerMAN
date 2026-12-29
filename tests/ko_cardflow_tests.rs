@@ -1,4 +1,4 @@
-use primerman::ko::config::Config;
+use primerman::ko::config::{derive_marker_tails_from_cassette, is_builtin_marker, Config};
 use primerman::ko::engine::{design_gene, Primer, PRIMER_ORDER};
 use primerman::ko::genome::GenomeDataset;
 use primerman::ko::mut_primer::{
@@ -6,7 +6,9 @@ use primerman::ko::mut_primer::{
     load_transcript_cds_preview, resolve_gene_or_transcript, sanitize_cds_input,
     translate_cds_1letter,
 };
-use primerman::ko::thermo::{ThermoBackend, ThermoCalc};
+use primerman::ko::thermo::{rc, ThermoBackend, ThermoCalc};
+use primerman::ui::ko_ui::ko_tab::compute_ko_pair_summaries;
+use primerman::ui::ko_ui::mut_tab::compute_mut_pair_summaries;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -420,4 +422,176 @@ fn test_amino_acid_direct_mutation_1bp_2bp_3bp_and_codon_alignment() {
     let cp_minus = m_minus.items[0].seq_comparison.as_ref().unwrap();
     let mc = cp_minus.codons.iter().find(|c| c.codon_pos == 50).unwrap();
     assert_eq!(mc.primer_mismatch_cds, [false, false, false]);
+}
+
+#[test]
+fn test_custom_marker_cassette_derivation_and_ko_design() {
+    assert!(is_builtin_marker("HTK"));
+    assert!(is_builtin_marker("g418"));
+    assert!(!is_builtin_marker("NAT1"));
+
+    // Derive Split-Marker 2R/3F tails from a full 5'->3' insertion cassette
+    let fasta_cassette = ">NAT1_cassette\n\
+        ATGGGTACCACTCTTGACGACACGGCTTACCGGTACCGCACCAGTGTCCCGGGGGACGCC\n\
+        GAGGCCATCGAGGCACTGGATGGGTCCTTCACCACCGACACCGTCTTCCGCGTCACCGCC\n\
+        ACCGGGGACGGCTTCACCCTGCGGGAGGTGCCGGTGGACCCGCCCCTGACCAAGGTGTTC\n\
+        CCCGACGACGAATCGGACGACGAATCGGACGACGGGGAGGACGGCGACCCGGACTCCCGG";
+    let (tail_2r, tail_3f, derived_len) =
+        derive_marker_tails_from_cassette(fasta_cassette, 26).unwrap();
+    assert_eq!(tail_2r.len(), 26);
+    assert_eq!(tail_3f.len(), 26);
+    assert_eq!(derived_len, 240);
+    assert_eq!(tail_2r, rc("ATGGGTACCACTCTTGACGACACGGC"));
+    assert_eq!(tail_3f, "GGGAGGACGGCGACCCGGACTCCCGG");
+    assert!(derive_marker_tails_from_cassette("ATGCATGC", 26).is_err());
+    // Must be at least 2 * overlap_len so 2R and 3F tails never overlap
+    assert!(derive_marker_tails_from_cassette(&"ATCG".repeat(10), 26).is_err());
+    // Multi-FASTA input must parse only the first record
+    let multi_fasta = format!("{}\n>SECOND_RECORD\nCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", fasta_cassette);
+    let (m2r, m3f, mlen) = derive_marker_tails_from_cassette(&multi_fasta, 26).unwrap();
+    assert_eq!(m2r, tail_2r);
+    assert_eq!(m3f, tail_3f);
+    assert_eq!(mlen, 240);
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fa = root.join("data").join("genome.fa.gz");
+    let ann = root.join("data").join("ann.gff3.gz");
+    let mut cfg = Config::load_from_dir(root).unwrap();
+    let ds = GenomeDataset::load(&fa, &ann).unwrap();
+    let thermo = ThermoCalc::new(ThermoBackend::SantaLucia);
+
+    // Built-in HTK / G418 cannot be overwritten or deleted
+    assert!(cfg
+        .upsert_custom_marker("HTK", "dup", &tail_2r, &tail_3f, Some(1380))
+        .is_err());
+    assert!(cfg.remove_custom_marker("G418").is_err());
+
+    // Register custom NAT1 marker with custom insert length 1380 bp
+    let saved_id = cfg
+        .upsert_custom_marker(
+            "NAT1",
+            "诺尔丝菌素 (NAT1)",
+            &tail_2r,
+            &tail_3f,
+            Some(1380),
+        )
+        .unwrap();
+    assert_eq!(saved_id, "NAT1");
+    assert_eq!(cfg.insert_len_for_marker("NAT1"), 1380);
+
+    // Case-insensitive duplicate custom marker must deduplicate in place
+    let markers_before = cfg.markers.len();
+    cfg.upsert_custom_marker("nat1", "lowercase", &tail_2r, &tail_3f, Some(1500))
+        .unwrap();
+    assert_eq!(cfg.markers.len(), markers_before);
+    assert!(!cfg.markers.contains_key("NAT1"));
+    assert_eq!(cfg.insert_len_for_marker("nat1"), 1500);
+    cfg.upsert_custom_marker(
+        "NAT1",
+        "诺尔丝菌素 (NAT1)",
+        &tail_2r,
+        &tail_3f,
+        Some(1380),
+    )
+    .unwrap();
+    assert_eq!(cfg.markers.len(), markers_before);
+    assert!(!cfg.markers.contains_key("nat1"));
+    assert_eq!(cfg.insert_len_for_marker("NAT1"), 1380);
+
+    let list = cfg.marker_list_json();
+    let htk_info = list.iter().find(|m| m.id == "HTK").unwrap();
+    let g418_info = list.iter().find(|m| m.id == "G418").unwrap();
+    let nat_info = list.iter().find(|m| m.id == "NAT1").unwrap();
+    assert!(htk_info.is_builtin);
+    assert!(g418_info.is_builtin);
+    assert!(!nat_info.is_builtin);
+    assert_eq!(nat_info.insert_len, 1380);
+    assert_eq!(nat_info.tail_2r, tail_2r);
+    assert_eq!(nat_info.tail_3f, tail_3f);
+
+    // Run KO primer design using the custom NAT1 marker
+    let g = ds.genes.get("FG2G33560").expect("FG2G33560 not found");
+    let r = design_gene(&ds, g, &cfg, &thermo, "FG2G33560", Some("NAT1"), &HashSet::new()).unwrap();
+    assert_eq!(r.marker, "NAT1");
+    assert_eq!(r.insert_len, 1380);
+    assert!(r.primers["2R"].full_seq().starts_with(&tail_2r));
+    assert!(r.primers["3F"].full_seq().starts_with(&tail_3f));
+    assert_eq!(r.delta_len, r.ko_len - r.wt_len);
+
+    // Custom marker can be removed cleanly
+    cfg.remove_custom_marker("NAT1").unwrap();
+    assert!(!cfg.markers.contains_key("NAT1"));
+}
+
+#[test]
+fn test_ko_and_mut_pair_summaries() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fa = root.join("data").join("genome.fa.gz");
+    let ann = root.join("data").join("ann.gff3.gz");
+    let cfg = Config::load_from_dir(root).unwrap();
+    let ds = GenomeDataset::load(&fa, &ann).unwrap();
+    let thermo = ThermoCalc::new(ThermoBackend::SantaLucia);
+
+    let g = ds.genes.get("FG2G33560").expect("FG2G33560 not found");
+    let r = design_gene(&ds, g, &cfg, &thermo, "FG2G33560", Some("HTK"), &HashSet::new()).unwrap();
+
+    // 4 paired-primer summary nodes for the 8 KO primers (1F+2R, 3F+4R, 5F+6R, 7F+8R)
+    let ko_pairs = compute_ko_pair_summaries(&r);
+    assert_eq!(ko_pairs.len(), 4);
+    assert_eq!(ko_pairs[0].node_id, "pair_12");
+    assert_eq!((ko_pairs[0].slot_a, ko_pairs[0].slot_b), ("1F", "2R"));
+    assert_eq!(ko_pairs[0].amplicon_bp, r.p1_len);
+    assert_eq!(ko_pairs[1].node_id, "pair_34");
+    assert_eq!((ko_pairs[1].slot_a, ko_pairs[1].slot_b), ("3F", "4R"));
+    assert_eq!(ko_pairs[1].amplicon_bp, r.p2_len);
+    assert_eq!(ko_pairs[2].node_id, "pair_56");
+    assert_eq!((ko_pairs[2].slot_a, ko_pairs[2].slot_b), ("5F", "6R"));
+    assert_eq!(ko_pairs[2].amplicon_bp, r.p56_len);
+    assert_eq!(ko_pairs[3].node_id, "pair_78");
+    assert_eq!((ko_pairs[3].slot_a, ko_pairs[3].slot_b), ("7F", "8R"));
+    assert_eq!(ko_pairs[3].amplicon_bp, r.wt_len);
+    assert_eq!(ko_pairs[3].alt_amplicon_bp, Some(r.ko_len));
+    assert_eq!(ko_pairs[3].delta_bp, Some(r.delta_len));
+
+    // 4 paired-primer summary nodes for point mutation (7F+Mut-R, Mut-R+Mut-F, Mut-F+8R, 7F+8R)
+    let m = design_mutations(&ds, &cfg, &thermo, "FG2G33560", "aa42>K", None, None).unwrap();
+    let mut_pairs = compute_mut_pair_summaries(&m, &m.items[0]);
+    assert_eq!(mut_pairs.len(), 4);
+    assert_eq!(mut_pairs[0].node_id, "mut_pair_left");
+    assert_eq!(mut_pairs[1].node_id, "mut_pair_overlap");
+    assert!(mut_pairs[1].is_overlap_len);
+    assert_eq!(mut_pairs[1].amplicon_bp, Some(m.items[0].pair.len as i64));
+    assert_eq!(mut_pairs[2].node_id, "mut_pair_right");
+    assert_eq!(mut_pairs[3].node_id, "mut_pair_full");
+    assert_eq!(mut_pairs[0].amplicon_bp, m.items[0].left_len);
+    assert_eq!(mut_pairs[2].amplicon_bp, m.items[0].right_len);
+    assert_eq!(mut_pairs[3].amplicon_bp, m.items[0].full_len);
+}
+
+#[test]
+fn test_card_canvas_resize_state_and_zoom_scaling() {
+    use egui::{Pos2, Vec2};
+    use primerman::ui::ko_ui::card_flow::CardCanvasState;
+
+    let mut canvas = CardCanvasState::default();
+    assert!(canvas.resizing_card.is_none());
+    assert!(canvas.dragging_card.is_none());
+
+    let default_sz = Vec2::new(320.0, 200.0);
+    assert_eq!(canvas.card_world_size("card_a", default_sz), default_sz);
+
+    // Custom resized size is preserved and scaled cleanly by zoom
+    canvas
+        .positions
+        .insert("card_a".to_string(), Pos2::new(100.0, 50.0));
+    canvas
+        .sizes
+        .insert("card_a".to_string(), Vec2::new(450.0, 310.0));
+    canvas.zoom = 0.8;
+
+    let origin = Pos2::new(0.0, 0.0);
+    let r = canvas.card_screen_rect(origin, "card_a", default_sz);
+    assert!((r.width() - 360.0).abs() < 1e-3);
+    assert!((r.height() - 248.0).abs() < 1e-3);
+    assert_eq!(canvas.card_world_size("card_a", default_sz), Vec2::new(450.0, 310.0));
 }

@@ -611,7 +611,12 @@ pub fn tool_catalog() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "gene": { "type": "string", "description": "Gene or transcript identifier (e.g. FG2G33560)." },
-                    "marker": { "type": "string", "default": "HTK", "description": "Selection marker cassette name (e.g. HTK, NEO, HPH)." },
+                    "marker": { "type": "string", "default": "HTK", "description": "Selection marker cassette name (e.g. HTK, G418, or a custom marker ID)." },
+                    "cassette_seq": { "type": "string", "description": "Optional full 5'->3' insertion cassette DNA/FASTA sequence to automatically derive 2R/3F fusion tails." },
+                    "overlap_len": { "type": "integer", "default": 26, "description": "Fusion tail overlap length (15-40 nt) when deriving tails from cassette_seq." },
+                    "tail_2r": { "type": "string", "description": "Optional explicit 2R 5' fusion tail sequence (used with tail_3f when cassette_seq is omitted)." },
+                    "tail_3f": { "type": "string", "description": "Optional explicit 3F 5' fusion tail sequence (used with tail_2r when cassette_seq is omitted)." },
+                    "insert_len": { "type": "integer", "description": "Optional explicit insertion cassette length in bp for KO amplicon size estimation." },
                     "backend": { "type": "string", "enum": ["primerman", "santalucia"], "default": "primerman", "description": "Thermodynamic engine backend." },
                     "genome_fa": { "type": "string", "description": "Optional custom genome FASTA/FASTA.gz path." },
                     "genome_ann": { "type": "string", "description": "Optional custom GFF3/GTF annotation path." },

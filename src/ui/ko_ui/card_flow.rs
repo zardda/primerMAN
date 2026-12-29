@@ -143,6 +143,24 @@ pub struct FlowEdge {
     pub dashed: bool,
 }
 
+/// Directed edge with explicit vertical port anchor fractions (`0.0..=1.0`) on source and target nodes.
+#[derive(Debug, Clone)]
+pub struct PortEdge {
+    pub edge: FlowEdge,
+    pub src_y_frac: f32,
+    pub dst_y_frac: f32,
+}
+
+impl PortEdge {
+    pub fn new(edge: FlowEdge, src_y_frac: f32, dst_y_frac: f32) -> Self {
+        Self {
+            edge,
+            src_y_frac: src_y_frac.clamp(0.08, 0.92),
+            dst_y_frac: dst_y_frac.clamp(0.08, 0.92),
+        }
+    }
+}
+
 /// Persistent pan/zoom & draggable card position state for a whiteboard-style flow canvas.
 #[derive(Debug, Clone)]
 pub struct CardCanvasState {
@@ -151,6 +169,7 @@ pub struct CardCanvasState {
     pub positions: HashMap<String, Pos2>,
     pub sizes: HashMap<String, Vec2>,
     pub dragging_card: Option<String>,
+    pub resizing_card: Option<String>,
     pub selected_card: Option<String>,
     pub layout_key: String,
 }
@@ -163,6 +182,7 @@ impl Default for CardCanvasState {
             positions: HashMap::new(),
             sizes: HashMap::new(),
             dragging_card: None,
+            resizing_card: None,
             selected_card: None,
             layout_key: String::new(),
         }
@@ -173,6 +193,10 @@ impl CardCanvasState {
     pub fn reset_view(&mut self) {
         self.pan = Vec2::new(16.0, 14.0);
         self.zoom = 1.0;
+    }
+
+    pub fn card_world_size(&self, id: &str, default_size: Vec2) -> Vec2 {
+        self.sizes.get(id).copied().unwrap_or(default_size)
     }
 
     pub fn world_to_screen(&self, canvas_origin: Pos2, world: Pos2) -> Pos2 {
@@ -186,7 +210,7 @@ impl CardCanvasState {
         let world = self.positions.get(id).copied().unwrap_or(Pos2::ZERO);
         let sz = self.sizes.get(id).copied().unwrap_or(default_size);
         let min = self.world_to_screen(canvas_origin, world);
-        Rect::from_min_size(min, sz)
+        Rect::from_min_size(min, sz * self.zoom)
     }
 }
 
@@ -224,22 +248,35 @@ pub fn draw_dot_grid(painter: &egui::Painter, rect: Rect, pan: Vec2, zoom: f32, 
     }
 }
 
-fn best_bezier_anchors(src: Rect, dst: Rect) -> (Pos2, Pos2, Pos2, Pos2) {
+fn best_bezier_anchors_with_ports(
+    src: Rect,
+    dst: Rect,
+    src_y_frac: f32,
+    dst_y_frac: f32,
+) -> (Pos2, Pos2, Pos2, Pos2) {
+    let sy = src.top() + src.height() * src_y_frac.clamp(0.08, 0.92);
+    let dy_pos = dst.top() + dst.height() * dst_y_frac.clamp(0.08, 0.92);
     let sc = src.center();
     let dc = dst.center();
     let dx = dc.x - sc.x;
     let dy = dc.y - sc.y;
 
-    if dx.abs() >= dy.abs() * 0.85 {
+    let horiz_gap = if dx >= 0.0 {
+        dst.left() - src.right()
+    } else {
+        src.left() - dst.right()
+    };
+
+    if horiz_gap > -24.0 || dx.abs() >= dy.abs() * 0.75 {
         if dx >= 0.0 {
-            let p0 = Pos2::new(src.right(), sc.y);
-            let p1 = Pos2::new(dst.left(), dc.y);
-            let k = ((p1.x - p0.x).abs() * 0.45).clamp(28.0, 120.0);
+            let p0 = Pos2::new(src.right(), sy);
+            let p1 = Pos2::new(dst.left(), dy_pos);
+            let k = ((p1.x - p0.x).abs() * 0.48).clamp(32.0, 125.0);
             (p0, Pos2::new(p0.x + k, p0.y), Pos2::new(p1.x - k, p1.y), p1)
         } else {
-            let p0 = Pos2::new(src.left(), sc.y);
-            let p1 = Pos2::new(dst.right(), dc.y);
-            let k = ((p1.x - p0.x).abs() * 0.45).clamp(28.0, 120.0);
+            let p0 = Pos2::new(src.left(), sy);
+            let p1 = Pos2::new(dst.right(), dy_pos);
+            let k = ((p1.x - p0.x).abs() * 0.48).clamp(32.0, 125.0);
             (p0, Pos2::new(p0.x - k, p0.y), Pos2::new(p1.x + k, p1.y), p1)
         }
     } else if dy >= 0.0 {
@@ -277,15 +314,27 @@ fn draw_arrowhead(painter: &egui::Painter, tip: Pos2, prev: Pos2, color: Color32
     }
 }
 
-/// Draw a cubic Bézier connector with arrowhead(s) and centered pill badge between two cards.
-pub fn draw_flow_edge(
+fn draw_port_socket(painter: &egui::Painter, pos: Pos2, color: Color32, dark: bool) {
+    let rim = if dark {
+        Color32::from_rgb(20, 24, 31)
+    } else {
+        Color32::WHITE
+    };
+    painter.circle_filled(pos, 5.2, rim);
+    painter.circle_filled(pos, 3.6, color);
+}
+
+/// Draw a cubic Bézier connector with port sockets, arrowhead(s), and centered pill badge between two cards.
+pub fn draw_flow_edge_with_ports(
     painter: &egui::Painter,
     src_rect: Rect,
     dst_rect: Rect,
     edge: &FlowEdge,
+    src_y_frac: f32,
+    dst_y_frac: f32,
     dark: bool,
 ) {
-    let (p0, c0, c1, p1) = best_bezier_anchors(src_rect, dst_rect);
+    let (p0, c0, c1, p1) = best_bezier_anchors_with_ports(src_rect, dst_rect, src_y_frac, dst_y_frac);
     let steps = 28usize;
     let pts: Vec<Pos2> = (0..=steps)
         .map(|i| eval_cubic(p0, c0, c1, p1, i as f32 / steps as f32))
@@ -300,6 +349,9 @@ pub fn draw_flow_edge(
     } else {
         painter.add(Shape::line(pts.clone(), Stroke::new(2.2_f32, edge.color)));
     }
+
+    draw_port_socket(painter, p0, edge.color, dark);
+    draw_port_socket(painter, p1, edge.color, dark);
 
     if pts.len() >= 2 {
         draw_arrowhead(painter, pts[pts.len() - 1], pts[pts.len() - 2], edge.color);
@@ -318,19 +370,19 @@ pub fn draw_flow_edge(
         };
         let galley = painter.layout_no_wrap(
             text,
-            FontId::proportional(11.0),
+            FontId::proportional(10.8),
             if dark {
                 Color32::from_rgb(235, 240, 248)
             } else {
                 Color32::from_rgb(26, 36, 48)
             },
         );
-        let pad = Vec2::new(7.0, 3.0);
+        let pad = Vec2::new(6.5, 2.5);
         let pill_rect = Rect::from_center_size(mid, galley.size() + pad * 2.0);
         let pill_bg = if dark {
-            Color32::from_rgba_unmultiplied(24, 30, 40, 238)
+            Color32::from_rgba_unmultiplied(24, 30, 40, 240)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 242)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 244)
         };
         painter.rect_filled(pill_rect, CornerRadius::same(10), pill_bg);
         painter.rect_stroke(
@@ -339,12 +391,19 @@ pub fn draw_flow_edge(
             Stroke::new(1.2_f32, edge.color),
             StrokeKind::Inside,
         );
-        painter.galley(
-            pill_rect.min + pad,
-            galley,
-            Color32::WHITE,
-        );
+        painter.galley(pill_rect.min + pad, galley, Color32::WHITE);
     }
+}
+
+/// Draw a cubic Bézier connector with arrowhead(s) and centered pill badge between two cards.
+pub fn draw_flow_edge(
+    painter: &egui::Painter,
+    src_rect: Rect,
+    dst_rect: Rect,
+    edge: &FlowEdge,
+    dark: bool,
+) {
+    draw_flow_edge_with_ports(painter, src_rect, dst_rect, edge, 0.5, 0.5, dark);
 }
 
 /// Render a draggable card on the connected card canvas with header bar, badge, and inner egui UI.
@@ -363,9 +422,10 @@ pub fn draw_flow_card(
 ) {
     let default_sz = Vec2::new(width, height);
     let world_pos = canvas.positions.get(card_id).copied().unwrap_or(Pos2::ZERO);
+    let world_sz = *canvas.sizes.entry(card_id.to_string()).or_insert(default_sz);
     let screen_min = canvas.world_to_screen(canvas_rect.min, world_pos);
-    let card_rect = Rect::from_min_size(screen_min, default_sz);
-    canvas.sizes.insert(card_id.to_string(), default_sz);
+    let screen_sz = world_sz * canvas.zoom;
+    let card_rect = Rect::from_min_size(screen_min, screen_sz);
 
     // Skip drawing cards completely outside the canvas viewport for smooth panning
     if !card_rect.intersects(canvas_rect) {
@@ -422,7 +482,7 @@ pub fn draw_flow_card(
     if drag_resp.clicked() || drag_resp.drag_started() {
         canvas.selected_card = Some(card_id.to_string());
     }
-    if drag_resp.dragged() {
+    if drag_resp.dragged() && canvas.resizing_card.is_none() {
         canvas.dragging_card = Some(card_id.to_string());
         let delta = drag_resp.drag_delta() / canvas.zoom.max(0.35);
         let entry = canvas.positions.entry(card_id.to_string()).or_insert(world_pos);
@@ -481,7 +541,7 @@ pub fn draw_flow_card(
     // Body child UI clipped cleanly to card & canvas bounds
     let body_rect = Rect::from_min_max(
         Pos2::new(card_rect.left() + 8.0, header_rect.bottom() + 6.0),
-        Pos2::new(card_rect.right() - 8.0, card_rect.bottom() - 6.0),
+        Pos2::new(card_rect.right() - 8.0, card_rect.bottom() - 8.0),
     );
     if body_rect.width() > 16.0 && body_rect.height() > 16.0 {
         let mut child_ui = parent_ui.new_child(
@@ -492,6 +552,105 @@ pub fn draw_flow_card(
         );
         child_ui.set_clip_rect(body_rect.intersect(canvas_rect));
         body_fn(&mut child_ui);
+    }
+
+    // Resize interaction handles (bottom-right corner grip + right/bottom edges)
+    let min_sz = Vec2::new(220.0, 110.0);
+    let max_sz = Vec2::new(1100.0, 1200.0);
+    let inv_zoom = 1.0 / canvas.zoom.max(0.35);
+    let mut is_active_resize = false;
+
+    // 1. Right edge handle (width only)
+    let right_rect = Rect::from_min_max(
+        Pos2::new(card_rect.right() - 6.0, header_rect.bottom()),
+        Pos2::new(card_rect.right(), (card_rect.bottom() - 16.0).max(header_rect.bottom())),
+    )
+    .intersect(canvas_rect);
+    if right_rect.width() > 0.0 && right_rect.height() > 4.0 {
+        let r_id = parent_ui.id().with(("flow_card_resize_r", card_id));
+        let r_resp = parent_ui.interact(right_rect, r_id, Sense::drag());
+        if r_resp.hovered() || r_resp.dragged() {
+            parent_ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if r_resp.dragged() {
+            is_active_resize = true;
+            canvas.resizing_card = Some(card_id.to_string());
+            canvas.selected_card = Some(card_id.to_string());
+            let sz_entry = canvas.sizes.entry(card_id.to_string()).or_insert(default_sz);
+            sz_entry.x = (sz_entry.x + r_resp.drag_delta().x * inv_zoom).clamp(min_sz.x, max_sz.x);
+        } else if r_resp.drag_stopped() && canvas.resizing_card.as_deref() == Some(card_id) {
+            canvas.resizing_card = None;
+        }
+    }
+
+    // 2. Bottom edge handle (height only)
+    let bottom_rect = Rect::from_min_max(
+        Pos2::new(card_rect.left() + 8.0, card_rect.bottom() - 6.0),
+        Pos2::new((card_rect.right() - 16.0).max(card_rect.left() + 8.0), card_rect.bottom()),
+    )
+    .intersect(canvas_rect);
+    if bottom_rect.width() > 4.0 && bottom_rect.height() > 0.0 {
+        let b_id = parent_ui.id().with(("flow_card_resize_b", card_id));
+        let b_resp = parent_ui.interact(bottom_rect, b_id, Sense::drag());
+        if b_resp.hovered() || b_resp.dragged() {
+            parent_ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if b_resp.dragged() {
+            is_active_resize = true;
+            canvas.resizing_card = Some(card_id.to_string());
+            canvas.selected_card = Some(card_id.to_string());
+            let sz_entry = canvas.sizes.entry(card_id.to_string()).or_insert(default_sz);
+            sz_entry.y = (sz_entry.y + b_resp.drag_delta().y * inv_zoom).clamp(min_sz.y, max_sz.y);
+        } else if b_resp.drag_stopped() && canvas.resizing_card.as_deref() == Some(card_id) {
+            canvas.resizing_card = None;
+        }
+    }
+
+    // 3. Bottom-right corner grip (width + height; double-click resets to default size)
+    let corner_rect = Rect::from_min_max(
+        card_rect.max - Vec2::splat(16.0),
+        card_rect.max,
+    );
+    let corner_hit = corner_rect.intersect(canvas_rect);
+    let mut corner_hot = is_active_resize || canvas.resizing_card.as_deref() == Some(card_id);
+    if corner_hit.width() > 0.0 && corner_hit.height() > 0.0 {
+        let c_id = parent_ui.id().with(("flow_card_resize_br", card_id));
+        let c_resp = parent_ui
+            .interact(corner_hit, c_id, Sense::click_and_drag())
+            .on_hover_text("拖动调整卡片大小 · 双击恢复默认尺寸");
+        if c_resp.hovered() || c_resp.dragged() {
+            corner_hot = true;
+            parent_ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        }
+        if c_resp.double_clicked() {
+            canvas.sizes.insert(card_id.to_string(), default_sz);
+            canvas.resizing_card = None;
+        } else if c_resp.dragged() {
+            canvas.resizing_card = Some(card_id.to_string());
+            canvas.selected_card = Some(card_id.to_string());
+            let sz_entry = canvas.sizes.entry(card_id.to_string()).or_insert(default_sz);
+            sz_entry.x = (sz_entry.x + c_resp.drag_delta().x * inv_zoom).clamp(min_sz.x, max_sz.x);
+            sz_entry.y = (sz_entry.y + c_resp.drag_delta().y * inv_zoom).clamp(min_sz.y, max_sz.y);
+        } else if c_resp.drag_stopped() && canvas.resizing_card.as_deref() == Some(card_id) {
+            canvas.resizing_card = None;
+        }
+    }
+
+    // Subtle 3-line diagonal grip indicator in bottom-right corner
+    let grip_col = if corner_hot {
+        accent_col
+    } else if dark {
+        Color32::from_rgba_unmultiplied(180, 194, 214, 120)
+    } else {
+        Color32::from_rgba_unmultiplied(90, 108, 130, 110)
+    };
+    let grip_painter = parent_ui.painter_at(canvas_rect);
+    let br = card_rect.max - Vec2::splat(3.5);
+    for d in [4.0_f32, 8.0_f32, 12.0_f32] {
+        grip_painter.line_segment(
+            [Pos2::new(br.x - d, br.y), Pos2::new(br.x, br.y - d)],
+            Stroke::new(1.3_f32, grip_col),
+        );
     }
 }
 
@@ -729,7 +888,7 @@ pub fn draw_canvas_toolbar(
                 .color(if dark { Color32::WHITE } else { theme::NAVY }),
         );
         ui.label(
-            RichText::new("（拖动卡片标题栏自由排版 · 拖动画布空白处平移）")
+            RichText::new("（拖动标题栏移动 · 拖动右下角/边缘调节大小 · 拖动空白处平移）")
                 .size(11.2)
                 .color(muted),
         );
@@ -757,7 +916,7 @@ pub fn draw_canvas_toolbar(
                     .color(muted),
             );
             if theme::mini_btn(ui, "−", dark).clicked() {
-                canvas.zoom = (canvas.zoom - 0.1).max(0.65);
+                canvas.zoom = (canvas.zoom - 0.1).max(0.75);
             }
         });
     });

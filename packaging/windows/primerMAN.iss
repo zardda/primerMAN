@@ -1,5 +1,5 @@
 #define MyAppName "primerMAN"
-#define MyAppVersion "0.4.4"
+#define MyAppVersion "0.4.5"
 #define MyAppPublisher "zardda"
 #define MyAppExeName "primerMAN.exe"
 #define MyCliExeName "primerman-cli.exe"

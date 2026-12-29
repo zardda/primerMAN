@@ -683,6 +683,36 @@ fn cli_v044_new_tools_end_to_end() {
     assert_eq!(kod["gene"], "FG2G33560");
     assert!(kod["primers"]["1F"]["seq_full"].as_str().unwrap().len() >= 18);
 
+    // 2b. ko_design with custom cassette_seq auto-deriving 2R/3F tails and insert_len
+    let cassette = "ATGGGTACCACTCTTGACGACACGGCTTACCGGTACCGCACCAGTGTCCCGGGGGACGCC\
+                    GAGGCCATCGAGGCACTGGATGGGTCCTTCACCACCGACACCGTCTTCCGCGTCACCGCC\
+                    ACCGGGGACGGCTTCACCCTGCGGGAGGTGCCGGTGGACCCGCCCCTGACCAAGGTGTTC\
+                    CCCGACGACGAATCGGACGACGAATCGGACGACGGGGAGGACGGCGACCCGGACTCCCGG";
+    let expected_2r = primerman::ko::thermo::rc("ATGGGTACCACTCTTGACGACACGGC");
+    let expected_3f = "GGGAGGACGGCGACCCGGACTCCCGG";
+    let ko_custom = dispatch_tool(
+        "ko_design",
+        &json!({
+            "gene": "FG2G33560",
+            "marker": "NAT_CLI",
+            "cassette_seq": cassette,
+            "overlap_len": 26
+        }),
+    );
+    assert!(ko_custom.ok, "ko_design custom cassette failed: {:?}", ko_custom.error);
+    let kcd = ko_custom.data.unwrap();
+    assert_eq!(kcd["marker"], "NAT_CLI");
+    assert_eq!(kcd["insert_len"], 240);
+    assert_eq!(kcd["amplicon_lengths"]["insert_len"], 240);
+    assert!(kcd["primers"]["2R"]["seq_full"]
+        .as_str()
+        .unwrap()
+        .starts_with(&expected_2r));
+    assert!(kcd["primers"]["3F"]["seq_full"]
+        .as_str()
+        .unwrap()
+        .starts_with(expected_3f));
+
     // 3. mut_preview_cds with codon + target AA recommendation
     let prev = dispatch_tool(
         "mut_preview_cds",

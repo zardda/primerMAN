@@ -3021,10 +3021,37 @@ fn resolve_ko_dataset_and_cfg(
 
 pub fn handle_ko_design(args: &Value) -> Result<Value, CliError> {
     let gene_raw = req_str(args, "gene")?;
-    let marker = arg_str(args, "marker").unwrap_or_else(|| "HTK".to_string());
+    let mut marker = arg_str(args, "marker").unwrap_or_else(|| "HTK".to_string());
     let ignore_vec = parse_string_list_arg(args, "ignore_tx");
     let ignore_set: std::collections::HashSet<String> = ignore_vec.into_iter().collect();
-    let (cfg, ds, thermo) = resolve_ko_dataset_and_cfg(args)?;
+    let (mut cfg, ds, thermo) = resolve_ko_dataset_and_cfg(args)?;
+
+    let explicit_insert_len = args
+        .get("insert_len")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .map(|n| n as usize);
+    if let Some(cassette_seq) = arg_str(args, "cassette_seq").filter(|s| !s.trim().is_empty()) {
+        let ov = args
+            .get("overlap_len")
+            .and_then(Value::as_u64)
+            .unwrap_or(26) as usize;
+        let (t2r, t3f, derived_len) =
+            crate::ko::config::derive_marker_tails_from_cassette(&cassette_seq, ov)
+                .map_err(|e| CliError::invalid_arg(e.to_string(), None))?;
+        if crate::ko::config::is_builtin_marker(&marker) {
+            marker = "CUSTOM".to_string();
+        }
+        let ins_len = explicit_insert_len.unwrap_or(derived_len);
+        cfg.upsert_custom_marker(&marker, "CLI custom cassette", &t2r, &t3f, Some(ins_len))
+            .map_err(|e| CliError::invalid_arg(e.to_string(), None))?;
+    } else if let (Some(t2r), Some(t3f)) = (arg_str(args, "tail_2r"), arg_str(args, "tail_3f")) {
+        if crate::ko::config::is_builtin_marker(&marker) {
+            marker = "CUSTOM".to_string();
+        }
+        cfg.upsert_custom_marker(&marker, "CLI custom tails", &t2r, &t3f, explicit_insert_len)
+            .map_err(|e| CliError::invalid_arg(e.to_string(), None))?;
+    }
 
     let gid = ds.resolve(&gene_raw).ok_or_else(|| {
         CliError::not_found(
@@ -3106,6 +3133,7 @@ pub fn handle_ko_design(args: &Value) -> Result<Value, CliError> {
                 "end": r.end,
                 "strand": r.strand,
                 "marker": r.marker,
+                "insert_len": r.insert_len,
                 "amplicon_lengths": {
                     "p1_len": r.p1_len,
                     "p2_len": r.p2_len,
@@ -3113,6 +3141,7 @@ pub fn handle_ko_design(args: &Value) -> Result<Value, CliError> {
                     "p78_len": r.p78_len,
                     "wt_len": r.wt_len,
                     "ko_len": r.ko_len,
+                    "insert_len": r.insert_len,
                 },
                 "primers": primers_json,
                 "warnings": r.warnings,

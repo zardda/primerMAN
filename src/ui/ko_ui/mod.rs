@@ -1503,6 +1503,62 @@ fn export_ko_graph_to_whiteboard(app: &mut PrimerManApp, r: &DesignResult) {
         }
     }
 
+    // 4 Paired-Primer Summary Cards (1F+2R, 3F+4R, 5F+6R, 7F+8R)
+    let ko_pairs = ko_tab::compute_ko_pair_summaries(r);
+    for (pi, ps) in ko_pairs.iter().enumerate() {
+        let pid = app.whiteboard.doc.alloc_card_id();
+        let px = 20.0 + (pi as f32) * 320.0;
+        let mut pcard = WhiteboardCard::new(
+            pid.clone(),
+            CardKind::Note,
+            ps.title.to_string(),
+            px,
+            base_y + 755.0,
+        );
+        pcard.width = 300.0;
+        pcard.height = 195.0;
+        pcard.color_tag = match ps.node_id {
+            "pair_12" => CardColor::Green,
+            "pair_34" => CardColor::Blue,
+            "pair_56" => CardColor::Amber,
+            _ => CardColor::Purple,
+        };
+        let amp_line = if let Some(ko_bp) = ps.alt_amplicon_bp {
+            format!(
+                "WT {} bp / KO {} bp (Δ {:+} bp)",
+                ps.amplicon_bp,
+                ko_bp,
+                ps.delta_bp.unwrap_or(0)
+            )
+        } else {
+            format!("产物 {} bp", ps.amplicon_bp)
+        };
+        pcard.body = format!(
+            "{} | Ta {:.1}°C | 异二聚 ΔG {:.2}\nTm: {} {:.1}°C / {} {:.1}°C (ΔTm {:.1}°C)\n{}\n{}",
+            amp_line,
+            ps.suggested_ta,
+            ps.heterodimer_dg,
+            ps.slot_a,
+            ps.tm_a,
+            ps.slot_b,
+            ps.tm_b,
+            ps.delta_tm,
+            ps.detail_line_1,
+            ps.detail_line_2
+        );
+        app.whiteboard.doc.cards.push(pcard);
+        if let Some(sa) = slot_ids.get(ps.slot_a) {
+            app.whiteboard
+                .doc
+                .add_edge(sa.clone(), pid.clone(), ps.slot_a.to_string());
+        }
+        if let Some(sb) = slot_ids.get(ps.slot_b) {
+            app.whiteboard
+                .doc
+                .add_edge(sb.clone(), pid.clone(), ps.slot_b.to_string());
+        }
+    }
+
     // All Primers Table Card (copy-ready Markdown table)
     let tbl_id = app.whiteboard.doc.alloc_card_id();
     let mut tbl_card = WhiteboardCard::new(
@@ -1510,12 +1566,15 @@ fn export_ko_graph_to_whiteboard(app: &mut PrimerManApp, r: &DesignResult) {
         CardKind::Note,
         format!("{} 所有引物表格 (1F-8R)", r.gene),
         20.0,
-        base_y + 755.0,
+        base_y + 985.0,
     );
     tbl_card.width = 760.0;
     tbl_card.height = 240.0;
     tbl_card.color_tag = CardColor::Blue;
-    let mut tbl_lines = vec!["| 引物 | 完整序列 (5'->3') | 长度 | Tm (°C) | GC% |".to_string(), "|---|---|---:|---:|---:|".to_string()];
+    let mut tbl_lines = vec![
+        "| 引物 | 完整序列 (5'->3') | 长度 | Tm (°C) | GC% |".to_string(),
+        "|---|---|---:|---:|---:|".to_string(),
+    ];
     for slot in crate::ko::engine::PRIMER_ORDER {
         if let Some(p) = r.primers.get(slot) {
             tbl_lines.push(format!(
@@ -1539,7 +1598,7 @@ fn export_ko_graph_to_whiteboard(app: &mut PrimerManApp, r: &DesignResult) {
         CardKind::Note,
         format!("{} 预期片段大小 ({})", r.gene, r.marker),
         800.0,
-        base_y + 755.0,
+        base_y + 985.0,
     );
     frag_card.width = 460.0;
     frag_card.height = 240.0;
@@ -1555,7 +1614,10 @@ fn export_ko_graph_to_whiteboard(app: &mut PrimerManApp, r: &DesignResult) {
     app.whiteboard.selected_card_id = Some(tgt_id);
     app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
     app.active_tab = WorkspaceTab::Whiteboard;
-    let msg = format!("已将 {} 的敲除引物卡片连线图（含引物总表与片段大小卡片）导出到「白板 (.md)」", r.gene);
+    let msg = format!(
+        "已将 {} 的敲除引物卡片连线图（含 4 组配对总结、引物总表与片段大小卡片）导出到「白板 (.md)」",
+        r.gene
+    );
     app.ko_state.show_toast(msg.clone(), false);
     app.set_status(msg, false);
 }
@@ -1709,6 +1771,81 @@ fn export_mut_graph_to_whiteboard(app: &mut PrimerManApp, res: &MutResult, item_
         r8_id = Some(id);
     }
 
+    // 4 Paired-Primer Summary Cards for Point Mutation
+    let mut_pairs = mut_tab::compute_mut_pair_summaries(res, it);
+    for (pi, ps) in mut_pairs.iter().enumerate() {
+        let pid = app.whiteboard.doc.alloc_card_id();
+        let px = 20.0 + (pi as f32) * 320.0;
+        let mut pcard = WhiteboardCard::new(
+            pid.clone(),
+            CardKind::Note,
+            ps.title.clone(),
+            px,
+            base_y + 495.0,
+        );
+        pcard.width = 300.0;
+        pcard.height = 185.0;
+        pcard.color_tag = match ps.node_id {
+            "mut_pair_left" => CardColor::Green,
+            "mut_pair_overlap" => CardColor::Red,
+            "mut_pair_right" => CardColor::Blue,
+            _ => CardColor::Purple,
+        };
+        let amp_line = match (ps.amplicon_bp, ps.is_overlap_len) {
+            (Some(v), true) => format!("重叠区 {} nt", v),
+            (Some(v), false) => format!("产物 {} bp", v),
+            (None, _) => "产物长度待定".to_string(),
+        };
+        let ta_line = match (ps.suggested_ta, ps.is_overlap_len) {
+            (Some(ta), true) => format!("全长 Tm {:.1}°C", ta),
+            (Some(ta), false) => format!("建议 Ta {:.1}°C", ta),
+            (None, _) => "Ta 待定".to_string(),
+        };
+        let tm_a_s = ps.tm_a.map(|v| format!("{:.1}°C", v)).unwrap_or_else(|| "—".into());
+        let tm_b_s = ps.tm_b.map(|v| format!("{:.1}°C", v)).unwrap_or_else(|| "—".into());
+        let dtm_s = ps.delta_tm.map(|v| format!("{:+.1}°C", v)).unwrap_or_else(|| "—".into());
+        pcard.body = format!(
+            "{} | {}\nTm: {} {} / {} {} (ΔTm {})\n{}\n{}",
+            amp_line,
+            ta_line,
+            ps.slot_a,
+            tm_a_s,
+            ps.slot_b,
+            tm_b_s,
+            dtm_s,
+            ps.detail_line_1,
+            ps.detail_line_2
+        );
+        app.whiteboard.doc.cards.push(pcard);
+
+        match ps.node_id {
+            "mut_pair_left" => {
+                if let Some(ref fid) = f7_id {
+                    app.whiteboard.doc.add_edge(fid.clone(), pid.clone(), ps.slot_a.clone());
+                }
+                app.whiteboard.doc.add_edge(mr_id.clone(), pid.clone(), ps.slot_b.clone());
+            }
+            "mut_pair_overlap" => {
+                app.whiteboard.doc.add_edge(mr_id.clone(), pid.clone(), ps.slot_a.clone());
+                app.whiteboard.doc.add_edge(mf_id.clone(), pid.clone(), ps.slot_b.clone());
+            }
+            "mut_pair_right" => {
+                app.whiteboard.doc.add_edge(mf_id.clone(), pid.clone(), ps.slot_a.clone());
+                if let Some(ref rid) = r8_id {
+                    app.whiteboard.doc.add_edge(rid.clone(), pid.clone(), ps.slot_b.clone());
+                }
+            }
+            _ => {
+                if let Some(ref fid) = f7_id {
+                    app.whiteboard.doc.add_edge(fid.clone(), pid.clone(), ps.slot_a.clone());
+                }
+                if let Some(ref rid) = r8_id {
+                    app.whiteboard.doc.add_edge(rid.clone(), pid.clone(), ps.slot_b.clone());
+                }
+            }
+        }
+    }
+
     if !res.mut_cds_all.is_empty() {
         let cds_id = app.whiteboard.doc.alloc_card_id();
         let mut cds_card = WhiteboardCard::new(
@@ -1716,7 +1853,7 @@ fn export_mut_graph_to_whiteboard(app: &mut PrimerManApp, res: &MutResult, item_
             CardKind::Sequence,
             format!("{}_{}_Mut_CDS", res.gene, res.tx),
             380.0,
-            base_y + 495.0,
+            base_y + 710.0,
         );
         cds_card.width = 480.0;
         cds_card.color_tag = CardColor::Green;
@@ -1771,7 +1908,7 @@ fn export_mut_graph_to_whiteboard(app: &mut PrimerManApp, res: &MutResult, item_
     app.whiteboard.view_mode = WhiteboardViewMode::Canvas;
     app.active_tab = WorkspaceTab::Whiteboard;
     let msg = format!(
-        "已将 {} ({}) 的点突变引物连线图导出到「白板 (.md)」",
+        "已将 {} ({}) 的点突变引物卡片连线图（含 4 组配对总结）导出到「白板 (.md)」",
         res.gene, it.mut_tag
     );
     app.ko_state.show_toast(msg.clone(), false);
@@ -1983,6 +2120,121 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                         if let Some(msg) = toast_msg {
                             app.ko_state.show_toast(msg.clone(), false);
                             app.set_status(msg, false);
+                        }
+                    }
+                    KoAction::AddCustomMarker {
+                        id,
+                        label,
+                        tail_2r,
+                        tail_3f,
+                        insert_len,
+                    } => {
+                        let upsert_res = {
+                            let cfg_mut = Arc::make_mut(&mut app.ko_state.cfg);
+                            match cfg_mut.upsert_custom_marker(
+                                &id,
+                                &label,
+                                &tail_2r,
+                                &tail_3f,
+                                Some(insert_len),
+                            ) {
+                                Ok(saved_id) => {
+                                    let save_err = cfg_mut
+                                        .save_markers_to_user_config()
+                                        .err()
+                                        .map(|e| e.to_string());
+                                    Ok((saved_id, save_err))
+                                }
+                                Err(e) => Err(e.to_string()),
+                            }
+                        };
+                        match upsert_res {
+                            Ok((saved_id, save_err)) => {
+                                app.ko_state.markers = app.ko_state.cfg.marker_list_json();
+                                app.ko_state.ko_tab.selected_marker = saved_id.clone();
+                                app.ko_state.ko_tab.custom_marker_modal.open = false;
+                                app.ko_state.ko_tab.custom_marker_modal.error_msg.clear();
+                                let msg = if let Some(err) = save_err {
+                                    format!(
+                                        "已注册自定义插入序列「{}」({} bp，本次会话有效；写入本地配置提示：{})",
+                                        saved_id, insert_len, err
+                                    )
+                                } else {
+                                    format!(
+                                        "已添加并保存自定义插入序列「{}」({} bp)，已自动切换为当前上游序列",
+                                        saved_id, insert_len
+                                    )
+                                };
+                                app.ko_state.ko_tab.status = msg.clone();
+                                app.ko_state.show_toast(msg.clone(), false);
+                                app.set_status(msg, false);
+                            }
+                            Err(err) => {
+                                app.ko_state.ko_tab.custom_marker_modal.error_msg = err.clone();
+                                app.ko_state.show_toast(err, true);
+                            }
+                        }
+                    }
+                    KoAction::DeleteCustomMarker { id } => {
+                        let remove_res = {
+                            let cfg_mut = Arc::make_mut(&mut app.ko_state.cfg);
+                            match cfg_mut.remove_custom_marker(&id) {
+                                Ok(()) => {
+                                    let save_err = cfg_mut
+                                        .save_markers_to_user_config()
+                                        .err()
+                                        .map(|e| e.to_string());
+                                    Ok(save_err)
+                                }
+                                Err(e) => Err(e.to_string()),
+                            }
+                        };
+                        match remove_res {
+                            Ok(save_err) => {
+                                app.ko_state.markers = app.ko_state.cfg.marker_list_json();
+                                if app.ko_state.ko_tab.selected_marker.eq_ignore_ascii_case(&id) {
+                                    app.ko_state.ko_tab.selected_marker = "HTK".to_string();
+                                }
+                                let msg = if let Some(err) = save_err {
+                                    format!(
+                                        "已删除自定义插入序列「{}」（本次会话有效；写入本地配置提示：{}）",
+                                        id, err
+                                    )
+                                } else {
+                                    format!("已删除自定义插入序列「{}」", id)
+                                };
+                                app.ko_state.ko_tab.status = msg.clone();
+                                app.ko_state.show_toast(msg.clone(), false);
+                                app.set_status(msg, false);
+                            }
+                            Err(err) => {
+                                app.ko_state.show_toast(err, true);
+                            }
+                        }
+                    }
+                    KoAction::ImportActiveSeqForMarker => {
+                        if let Some(doc) = app.active_doc() {
+                            let name = doc.name.clone();
+                            let raw_seq = doc
+                                .translated_dna
+                                .clone()
+                                .unwrap_or_else(|| doc.original_seq.clone());
+                            app.ko_state
+                                .ko_tab
+                                .custom_marker_modal
+                                .prefill_from_sequence(&name, &raw_seq);
+                            let bp = app.ko_state.ko_tab.custom_marker_modal.cassette_seq.len();
+                            let msg = format!(
+                                "已从序列管理导入「{}」({} bp)，已自动推导 2R/3F 融合接头",
+                                name, bp
+                            );
+                            app.ko_state.show_toast(msg.clone(), false);
+                            app.set_status(msg, false);
+                        } else {
+                            let msg = "当前「序列管理」中没有打开的 DNA 序列，请先打开或直接粘贴插入序列"
+                                .to_string();
+                            app.ko_state.ko_tab.custom_marker_modal.error_msg = msg.clone();
+                            app.ko_state.show_toast(msg, true);
                         }
                     }
                     KoAction::PrimerMenu(menu_act) => {

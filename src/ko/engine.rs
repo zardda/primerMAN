@@ -1294,8 +1294,9 @@ pub fn design_gene(
     let keep_2r = (-margin_2r).max(0);
     let keep_3f = (-margin_3f).max(0);
     let wt_len = p78_len;
+    let marker_ins_len = cfg.insert_len_for_marker(&marker);
     let ko_len = amp(&primers["7F"], &primers["2R"])
-        + cfg.insert_len as i64
+        + marker_ins_len as i64
         + amp(&primers["3F"], &primers["8R"]);
     let delta_len = ko_len - wt_len;
 
@@ -1385,7 +1386,7 @@ pub fn design_gene(
         warnings: Vec::new(),
         rows: Vec::new(),
         candidates,
-        insert_len: cfg.insert_len,
+        insert_len: marker_ins_len,
     };
     result.warnings = warnings_of(&result, cfg);
     result.rows = build_rows(&result);
@@ -1487,7 +1488,7 @@ impl DesignResult {
                 let ins = if self.insert_len > 0 {
                     self.insert_len as i64
                 } else {
-                    cfg.insert_len as i64
+                    cfg.insert_len_for_marker(&self.marker) as i64
                 };
                 if left_a > 0 && right_a > 0 {
                     self.ko_len = left_a + ins + right_a;
@@ -1541,10 +1542,15 @@ pub fn warnings_of(r: &DesignResult, cfg: &Config) -> Vec<String> {
     }
 
     let d = r.delta_len;
+    let ins_used = if r.insert_len > 0 {
+        r.insert_len
+    } else {
+        cfg.insert_len_for_marker(&r.marker)
+    };
     if d.abs() < 300 {
         w.push(format!(
             "KO/WT 仅差 {:+} bp（按插入 {} bp 估算），请以 5F–6R 无带为主判据。",
-            d, cfg.insert_len
+            d, ins_used
         ));
     }
     if r.keep_2r > 0 || r.keep_3f > 0 {
