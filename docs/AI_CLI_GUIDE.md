@@ -1,113 +1,124 @@
 # primerMAN AI-Agent CLI & MCP Guide (`primerman-cli`)
 
-`primerman-cli` 为 primerMAN 提供了零额外依赖、纯 Rust 实现的 **AI Agent 专用命令行接口与内置 MCP（Model Context Protocol）服务器**，将 primerMAN 的核心生物信息学引擎、引物数据库以及双向纯文本 Markdown（`.md`）白板完整暴露给大模型与自动化脚本。
+`primerman-cli` provides a zero-extra-dependency, pure-Rust **command-line interface and built-in MCP (Model Context Protocol) server** for AI agents and automated pipelines, exposing `primerMAN`'s bioinformatics engines, primer database, plasmid/cloning simulators, knockout/mutation designers, genome extractor, Sanger chromatogram aligner, and bidirectional plain-text Markdown (`.md`) whiteboards.
+
+[← Back to Documentation Hub](README.md)
 
 ---
 
-## 1. 设计亮点（为什么适合 AI 操作）
+## 1. Key Design Highlights
 
-1. **统一结构化 JSON 信封（Structured Envelope）**：所有命令默认输出确定性 JSON（`ok`, `schema_version`, `command`, `data`, `error`），同时支持 `--format compact`（单行省 Token）和 `--format text`（人类摘要）。
-2. **机器可读自描述 Schema（Self-Describing Tool Catalog）**：通过 `primerman-cli schema --format json|openai|mcp` 一键导出全部 **36 个工具**的 JSON Schema / OpenAI Function Calling / MCP 定义，AI 无需猜测参数。
-3. **4 种 AI 调用模式合一**：
-   - 标准 Flag 模式：`primerman-cli primer tm --seq ATG...`
-   - JSON 直传模式：`primerman-cli primer tm --json '{"seq":"ATG..."}'` 或 `--json-file payload.json`
-   - 高吞吐流式批处理：`primerman-cli batch --input jobs.jsonl`（或管道 stdin NDJSON）
-   - 内置零依赖 MCP stdio 服务器：`primerman-cli mcp`（JSON-RPC 2.0，可直接接入 Claude Desktop / Cursor / Windsurf / Cline 等）
-4. **独立控制台子系统二进制**：Windows Release 模式下 `primerMAN.exe` 使用 `windows_subsystem = "windows"` 隐藏黑框，会导致管道无输出；独立构建的 `primerman-cli` 使用标准控制台子系统，确保在 Windows / macOS / Linux 下 stdin/stdout/stderr 稳定可用（Linux/macOS 也可直接 `primerMAN <subcommand>` 透传）。
-5. **确定性退出码**：
-   - `0`：`OK`
-   - `1`：`RUNTIME_ERROR`
-   - `2`：`INVALID_ARGUMENT`（附带可修复 `hint`）
-   - `3`：`IO_ERROR`
-   - `4`：`NOT_FOUND`
+1. **Deterministic Structured JSON Envelope**: Every command defaults to structured JSON (`ok`, `schema_version`, `command`, `data`, `error`), and also supports `--format compact` (single-line token-saving JSON) and `--format text` (human summary).
+2. **Self-Describing Tool Catalog**: Run `primerman-cli schema --format json|openai|mcp` to export JSON Schema, OpenAI Function Calling, or MCP definitions for all **45 tools**.
+3. **4 Invocation Modes**:
+   - Standard flag mode: `primerman-cli primer tm --seq ATG...`
+   - Direct JSON payload mode: `primerman-cli primer tm --json '{"seq":"ATG..."}'` or `--json-file payload.json`
+   - Streaming NDJSON batch pipeline: `primerman-cli batch --input jobs.jsonl` (or stdin)
+   - Built-in zero-dependency MCP stdio server: `primerman-cli mcp` (JSON-RPC 2.0 for Claude Desktop / Cursor / Windsurf / Cline, etc.)
+4. **Dedicated Console-Subsystem Binary**: Release builds of `primerMAN.exe` on Windows use `windows_subsystem = "windows"` to hide the console window; the standalone `primerman-cli` binary uses the console subsystem so stdin/stdout/stderr piping works reliably on Windows, macOS, and Linux.
+5. **Deterministic Exit Codes**:
+   - `0`: `OK`
+   - `1`: `RUNTIME_ERROR`
+   - `2`: `INVALID_ARGUMENT` (includes actionable `hint`)
+   - `3`: `IO_ERROR`
+   - `4`: `NOT_FOUND`
 
 ---
 
-## 2. 编译与测试
+## 2. Build & Test
 
 ```bash
-# 编译 GUI + AI CLI 两个二进制
+# Build both GUI and AI CLI binaries
 cargo build --release
 
-# 仅编译 AI CLI
+# Build only the AI CLI binary
 cargo build --release --bin primerman-cli
 
-# 运行白板 + 质粒图谱 + 分子克隆 + AI CLI 集成测试
-cargo test --test whiteboard_tests --test plasmid_tests --test cloning_tests --test cli_tests
+# Run integration tests covering CLI, whiteboard, plasmid, cloning, and KO/Mut
+cargo test --test whiteboard_tests --test plasmid_tests --test cloning_tests --test ko_cardflow_tests --test cli_tests
 ```
 
 ---
 
-## 3. 36 个 AI 可调用工具总览
+## 3. Complete Catalog of 45 AI-Callable Tools
 
-| 分组 | CLI 命令 | 工具名 (`tool_name`) | 功能说明 |
-|---|---|---|---|
-| **Schema** | `schema` | `schema` | 导出全量 36 个工具定义（`--format json\|openai\|mcp`） |
-| **序列操作** | `seq transform` | `seq_transform` | 反向互补（`rc`）、互补（`comp`）、反向（`rev`）、大写清理（`clean`） |
-| | `seq info` | `seq_info` | 长度、碱基组成、GC%、5' GC clamp、简并度、分子量与 OD 光学性质 |
-| | `seq translate` | `seq_translate` | 6 读码框翻译（`+1..+3 / -1..-3`，内置 8 套 NCBI 密码子表） |
-| | `seq extract` | `seq_extract` | 按 1-based 闭区间 `[start, end]` 截取片段（可选 `--rc`） |
-| **引物引擎** | `primer tm` | `primer_tm` | 双热力学引擎（Breslauer + SantaLucia）+ 3 法 Oligo Tm + 建议 Ta |
-| | `primer fold` | `primer_fold` | Zuker-Stiegler MFE 二维折叠（$\Delta G$、点括号、风险分级、可选 `--svg-out`） |
-| | `primer dimer` | `primer_dimer` | 自二聚体/交叉二聚体（连续/非连续匹配、3' 端阻断检测） |
-| | `primer analyze` | `primer_analyze` | 单引物/引物对相对模板的完整评分、发夹、误引发、产物 Tm 与最优 Ta |
-| | `primer search` | `primer_search` | 自动/手动 PCR 引物设计，并可 `--export-whiteboard out.md` 直接生成白板 |
-| **位点扫描** | `scan enzymes` | `scan_enzymes` | 扫描内置 214 种 Type II 限制性内切酶（支持 `--names` 与 `--max-cuts`） |
-| | `scan motifs` | `scan_motifs` | 扫描内置 67 种生物学基序 |
-| **白板协作** | `whiteboard inspect` | `whiteboard_inspect` | 解析 `.md` 白板为结构化 JSON，并附带每张序列/引物卡片的实时 Tm/GC% |
-| | `whiteboard create` | `whiteboard_create` | 创建空白或内置 TNF-α 示例 `.md` 白板（`--demo`） |
-| | `whiteboard add-card` | `whiteboard_add_card` | 添加 Sequence / Primer / Note 卡片（支持 `--auto-ta` 自动填退火温度） |
-| | `whiteboard update-card` | `whiteboard_update_card` | 更新标题、序列、用途/Ta/突变批注、颜色、链方向或坐标 |
-| | `whiteboard transform-card` | `whiteboard_transform_card` | 对卡片全序列或 `[start, end)` 片段执行 RC/互补/反向/清理并回写 `.md` |
-| | `whiteboard remove-card` | `whiteboard_remove_card` | 删除卡片并清理关联连线 |
-| | `whiteboard link` | `whiteboard_link` | 在卡片间新增/更新有向连线（支持按 ID 或标题匹配） |
-| | `whiteboard unlink` | `whiteboard_unlink` | 删除指定有向连线 |
-| | `whiteboard layout` | `whiteboard_layout` | 三列无重叠自动排版并回写 `.md` |
-| | `whiteboard audit` | `whiteboard_audit` | **AI 白板质控审计**：批量检测所有引物的双 Tm、Zuker MFE 折叠和连线引物对的二聚体/`|ΔTm|`，输出 `pass`/`warn`/`fail` |
-| **引物库** | `db list` | `db_list` | 列出引物库分组与引物（含实时 Tm/GC%，支持 `--db-file` 沙箱隔离） |
-| | `db add` | `db_add` | 添加引物（按名称+序列自动去重） |
-| | `db remove` | `db_remove` | 按名称删除引物 |
-| | `db import-whiteboard` | `db_import_whiteboard` | 一键将 `.md` 白板中所有引物卡片及用途/Ta/突变批注导入引物库 |
-| **自由 Markdown 笔记** | `md inspect` | `md_inspect` | 解析普通 `.md` 实验笔记（不强转卡片），提取全部加亮批注与 DNA 代码块的互补/反向互补及 Tm |
-| | `md annotate` | `md_annotate` | 对 `.md` 中的指定文字或序列添加 5 色加亮批注 `==text==<!-- @note(color): ... -->` |
-| | `md insert-rc` | `md_insert_rc` | 计算 `.md` 中目标序列的反向互补并直接插入到原序列下方（支持 `--include-comp`） |
-| **质粒图谱** | `plasmid inspect` | `plasmid_inspect` | 解析 `.gb`/`.gbk`/`.dna`/`.pmdna` 质粒，返回拓扑、GC%、特征、单切酶清单，支持 `--svg-out` 导出环状/线性矢量图谱 |
-| | `plasmid annotate` | `plasmid_annotate` | 基于内置 39 元件标准特征库 + 环状 ORF 扫描 + 可选自定义库自动注释质粒并写出 `.gb`/`.dna` |
-| | `plasmid convert` | `plasmid_convert` | 在 GenBank（`.gb`）、primerMAN JSON（`.dna`/`.pmdna`）、FASTA 与矢量 SVG 图谱间双向转换 |
-| **分子克隆** | `clone digest-gel` | `clone_digest_gel` | 多酶切（环状/线性）+ 琼脂糖电泳迁移模拟（1 kb Plus / 1 kb / 100 bp Ladder）+ 暗场 UV SVG 胶图导出 |
-| | `clone ligate` | `clone_ligate` | 粘性末端 / 平末端 / 同尾酶连接模拟（定向性评估、自连风险提醒、重组质粒特征重映射） |
-| | `clone golden-gate` | `clone_golden_gate` | Type IIS Golden Gate（BsaI/BsmBI/Esp3I/BbsI/SapI/PaqCI/AarI）自动引物设计与无缝组装模拟 |
-| | `clone gibson` | `clone_gibson` | Gibson Assembly 自动重叠引物设计（含交界 Tm + Zuker MFE 折叠检查）与直接重叠组装模拟 |
-| | `clone gateway` | `clone_gateway` | Gateway `attB1`/`attB2` 引物设计、BP 重组（`pDONR→pENTR`）与 LR 重组（`pENTR×pDEST→表达载体`）模拟 |
+| Group | CLI Command | Tool Name | Description |
+| :--- | :--- | :--- | :--- |
+| **Schema** | `schema` | `schema` | Export all 45 tool definitions (`--format json\|openai\|mcp`). |
+| **Sequence Ops** | `seq transform` | `seq_transform` | Reverse complement (`rc`), complement (`comp`), reverse (`rev`), or uppercase clean (`clean`). |
+| | `seq info` | `seq_info` | Length, base composition, GC%, 5' GC clamp, degeneracy, MW, and OD optical activity. |
+| | `seq translate` | `seq_translate` | 6-frame translation (`+1..+3 / -1..-3`) across 8 built-in NCBI codon tables. |
+| | `seq extract` | `seq_extract` | Extract 1-based closed interval `[start, end]` with optional `--rc`. |
+| **Primer Engine** | `primer tm` | `primer_tm` | Dual thermodynamic engines (Breslauer + SantaLucia), 3-method Oligo $T_m$, and suggested $T_a$. |
+| | `primer fold` | `primer_fold` | Zuker-Stiegler MFE 2D folding ($\Delta G$, dot-bracket, risk level, optional `--svg-out`). |
+| | `primer dimer` | `primer_dimer` | Self-dimer / cross-dimer checks (continuous/non-continuous matches, 3'-end blocking). |
+| | `primer analyze` | `primer_analyze` | Full single-primer / pair scoring against template, hairpins, false priming, product $T_m$, and $T_{a,\text{opt}}$. |
+| | `primer search` | `primer_search` | Automated/manual PCR primer design with optional `--export-whiteboard out.md`. |
+| **Site Scanning** | `scan enzymes` | `scan_enzymes` | Scan 214 built-in Type II restriction enzymes (supports `--names` and `--max-cuts`). |
+| | `scan motifs` | `scan_motifs` | Scan 67 built-in biological sequence motifs. |
+| **Whiteboard** | `whiteboard inspect` | `whiteboard_inspect` | Parse a `.md` whiteboard to structured JSON with live $T_m$/GC% on Sequence and Primer cards. |
+| | `whiteboard create` | `whiteboard_create` | Create an empty or demo TNF-alpha `.md` whiteboard (`--demo`). |
+| | `whiteboard add-card` | `whiteboard_add_card` | Add a Sequence, Primer, or Note card (supports `--auto-ta`). |
+| | `whiteboard update-card` | `whiteboard_update_card` | Update title, sequence, purpose/$T_a$/mutation annotations, color, strand, or position. |
+| | `whiteboard transform-card` | `whiteboard_transform_card` | Apply RC/comp/rev/clean to a full card or `[start, end)` slice and write back to `.md`. |
+| | `whiteboard remove-card` | `whiteboard_remove_card` | Remove a card and clean up connected edges. |
+| | `whiteboard link` | `whiteboard_link` | Add/update a directed edge (auto-generates `auto_pcr_summary` when linking a second primer to a Sequence card). |
+| | `whiteboard unlink` | `whiteboard_unlink` | Remove a directed edge. |
+| | `whiteboard layout` | `whiteboard_layout` | Apply collision-free 3-column auto-layout and save `.md`. |
+| | `whiteboard audit` | `whiteboard_audit` | Batch QC audit across all primers (dual $T_m$, Zuker MFE fold, pair dimer, `\|ΔTm\|` → `pass`/`warn`/`fail`). |
+| **Primer DB** | `db list` | `db_list` | List primer sets and entries with live $T_m$/GC% (supports `--db-file` sandbox isolation). |
+| | `db add` | `db_add` | Add a primer (auto-deduplicated by name + sequence). |
+| | `db remove` | `db_remove` | Remove a primer by name. |
+| | `db import-whiteboard` | `db_import_whiteboard` | Import all Primer cards and annotations from a `.md` whiteboard into the Primer Database. |
+| **Freeform Markdown** | `md inspect` | `md_inspect` | Inspect plain `.md` lab notes (without forcing cards), extracting highlight annotations and DNA block RC/$T_m$. |
+| | `md annotate` | `md_annotate` | Add 5-color inline highlight annotations `==text==<!-- @note(color): ... -->`. |
+| | `md insert-rc` | `md_insert_rc` | Insert reverse complement directly below a target sequence in `.md` (optional `--include-comp`). |
+| **Plasmid Map** | `plasmid inspect` | `plasmid_inspect` | Parse `.gb`/`.gbk`/`.dna`/`.pmdna`, reporting topology, GC%, features, unique cutters, and optional `--svg-out`. |
+| | `plasmid annotate` | `plasmid_annotate` | Auto-annotate using 39 canonical standard features + circular ORF scan + optional custom library. |
+| | `plasmid convert` | `plasmid_convert` | Convert between GenBank (`.gb`), primerMAN JSON (`.dna`/`.pmdna`), FASTA, and SVG maps. |
+| **Molecular Cloning** | `clone digest-gel` | `clone_digest_gel` | Multi-enzyme digest (circular/linear) + agarose gel mobility simulation + dark-UV SVG export. |
+| | `clone ligate` | `clone_ligate` | Sticky/blunt/isocaudomer ligation simulation with orientation analysis and feature remapping. |
+| | `clone golden-gate` | `clone_golden_gate` | Type IIS Golden Gate (`BsaI`/`BsmBI`/`Esp3I`/`BbsI`/`SapI`/`PaqCI`/`AarI`) primer design and assembly simulation. |
+| | `clone gibson` | `clone_gibson` | Gibson overlap primer design (junction $T_m$ + Zuker MFE check) and direct assembly simulation. |
+| | `clone gateway` | `clone_gateway` | Gateway `attB1`/`attB2` primer design, BP (`pDONR→pENTR`), and LR (`pENTR×pDEST→Expression`) simulation. |
+| **Knockout & Mutation** | `ko design` | `ko_design` | Split-Marker knockout primer design (`1F–8R`) using built-in PH-1 or custom FASTA/GFF3, optional custom insertion cassette (`cassette_seq`, `overlap_len`, `tail_2r`, `tail_3f`, `insert_len`), and CSV/XLSX/SVG export. |
+| | `mut design` | `mut_design` | Overlap-extension point mutation primer design (SNPs & direct amino acid substitutions such as `p.Ala42Lys`, `A42K`, `aa42>K`) from gene or raw CDS, with optional CSV/XLSX export. |
+| | `mut preview-cds` | `mut_preview_cds` | Transcript CDS/protein preview and optimal codon recommendation (`codon_pos`, `target_aa`). |
+| **Plasmid & Whiteboard Extensions** | `plasmid dual-insert` | `plasmid_dual_insert` | Dual restriction-site plasmid insertion, feature update, `Insert-F/R` homology-arm primers, and optional `.gb`/`.dna`/`.svg` export. |
+| | `plasmid pull-whiteboard` | `plasmid_pull_to_whiteboard` | Pull plasmid coordinates, feature, or dual-enzyme interval into a `.md` whiteboard card or freeform note. |
+| | `whiteboard search` | `whiteboard_search` | Sequence search across whiteboard cards and Markdown DNA blocks (IUPAC, mismatches, and reverse complement). |
+| | `db export-whiteboard` | `db_export_whiteboard` | Export selected or all Primer DB entries into a `.md` whiteboard as deduplicated Primer cards. |
+| **Genome & Trace** | `genome extract` | `genome_extract` | Extract genomic interval by `chrom`+`start`/`end` or `gene` from built-in PH-1 or custom FASTA/GFF3 with flanks and optional RC. |
+| | `trace align` | `trace_align` | Align Sanger `.ab1`/`.abi` chromatograms against a reference with auto orientation, SNPs/indels, AA changes, and het double-peak detection. |
 
 ---
 
-## 4. 常用 AI 自动化工作流示例
+## 4. Common AI Automation Workflows
 
-### 4.1 导出 OpenAI / MCP 工具 Schema
+### 4.1 Export OpenAI / MCP Tool Schemas
 
 ```bash
 primerman-cli schema --format openai > primerman_openai_tools.json
 primerman-cli schema --format mcp > primerman_mcp_tools.json
 ```
 
-### 4.2 一键从 FASTA 设计引物 -> 生成可视化白板 -> 运行质控审计 -> 同步引物库
+### 4.2 Design Primers → Export Whiteboard → Run QC Audit → Sync Primer DB
 
 ```bash
-# 1. 自动搜索引物并将最优引物对导出为可拖拽 .md 白板
+# 1. Search primers and export the best pair as a draggable .md whiteboard
 primerman-cli primer search \
   --template-file target.fasta \
   --product-min 200 --product-max 800 \
   --export-whiteboard assay_board.md
 
-# 2. 对白板执行全量热力学 + Zuker 二维折叠 + 交叉二聚体审计
+# 2. Run thermodynamic, Zuker MFE 2D fold, and cross-dimer QC audit
 primerman-cli whiteboard audit --file assay_board.md --hairpin-dg-limit -3.0 --dimer-dg-limit -5.0
 
-# 3. 审计通过后导入引物数据库（也可用 --db-file 指定独立 JSON）
+# 3. Import approved primers into the database (supports isolated --db-file)
 primerman-cli db import-whiteboard --file assay_board.md --set Project_A
 ```
 
-### 4.3 流式 NDJSON 批处理（单进程零启动开销）
+### 4.3 Streaming NDJSON Batch Pipeline (Zero Per-Call Startup Overhead)
 
 ```bash
 cat <<'EOF' | primerman-cli batch
@@ -117,9 +128,9 @@ cat <<'EOF' | primerman-cli batch
 EOF
 ```
 
-### 4.4 作为 MCP Server 接入 Claude Desktop / Cursor / Windsurf
+### 4.4 Connect as an MCP Server (Claude Desktop / Cursor / Windsurf)
 
-在客户端的 MCP 配置文件（如 `claude_desktop_config.json` 或 `.cursor/mcp.json`）中添加：
+Add the following entry to your MCP client configuration (e.g., `claude_desktop_config.json` or `.cursor/mcp.json`):
 
 ```json
 {
@@ -132,5 +143,4 @@ EOF
 }
 ```
 
-启动后 AI 助手即可直接调用全部 28 个 `primerMAN` 工具，读写与 GUI 实时互通的自由 `.md` 笔记、卡片白板文件和引物数据库。
-
+Once connected, the AI assistant can invoke all **45** `primerMAN` tools directly against your freeform `.md` notes, card whiteboards, plasmid maps, genomes, Sanger traces, and primer databases.
