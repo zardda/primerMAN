@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>primerMAN — Documentation</title>
+    <meta
+      name="description"
+      content="Open-source Rust + egui primer design, Split-Marker gene knockout, point mutation, plasmid mapping, molecular cloning, genome browsing, Sanger trace alignment, Markdown whiteboard, and 45-tool AI/MCP CLI suite."
+    />
+    <link rel="stylesheet" href="assets/site.css" />
+  </head>
+  <body>
+    <header class="topbar" role="banner">
+      <div class="topbar-inner">
+        <a class="brand" href="#overview" aria-label="primerMAN Home">
+          <span class="brand-mark" aria-hidden="true">pM</span>
+          <span class="brand-name">primerMAN</span>
+          <span class="brand-version">v0.4.5</span>
+        </a>
+
+        <button
+          class="icon-btn mobile-menu-btn"
+          id="mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation"
+          aria-expanded="false"
+        >
+          &#9776;
+        </button>
+
+        <nav class="topnav" id="topnav" aria-label="Primary Navigation">
+          <a href="#overview" data-nav="overview">Overview</a>
+          <a href="#doc/README.md" data-nav="document">Document</a>
+          <a href="#doc/MENU_BAR.md" data-nav="menubar">Menu Bar</a>
+          <a href="#doc/AI_CLI_GUIDE.md" data-nav="cli">CLI &amp; MCP</a>
+          <a
+            href="https://github.com/zardda/primerMAN/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Releases
+          </a>
+          <a
+            href="https://github.com/zardda/primerMAN"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </nav>
+
+        <div class="topbar-actions">
+          <button
+            class="icon-btn theme-btn"
+            id="theme-toggle"
+            type="button"
+            aria-label="Toggle dark or light theme"
+            title="Toggle Dark / Light theme"
+          >
+            <span id="theme-icon" aria-hidden="true">&#9790;</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="app-main">
+      <!-- OVERVIEW VIEW -->
+      <section id="view-overview" class="view">
+        <div class="hero">
+          <div class="hero-inner">
+            <div class="hero-pill">Open-Source · MIT License · Pure Rust + egui</div>
+            <h1 class="hero-title">
+              Molecular Biology Primer Design,<br />
+              Built for Both Humans &amp; AI Agents
+            </h1>
+            <p class="hero-subtitle">
+              <strong>primerMAN</strong> is a fast, cross-platform desktop suite for primer design,
+              Split-Marker gene knockout, overlap-extension point mutation, plasmid mapping,
+              molecular cloning, genome browsing, Sanger chromatogram alignment, and plain-text
+              Markdown whiteboards — shipped with a zero-dependency
+              <code>primerman-cli</code> / MCP server exposing <strong>45</strong> AI-callable tools.
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="#doc/README.md">Open Document</a>
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/zardda/primerMAN/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Download Release
+              </a>
+              <a
+                class="btn btn-ghost"
+                href="https://github.com/zardda/primerMAN"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                View on GitHub
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="container section">
+          <div class="highlight-grid">
+            <article class="card highlight-card">
+              <h3>Classic &amp; Modern Primer Engines</h3>
+              <p>
+                Direct Select canvas, automated stringency step-down search, 3-method
+                <code>Tm</code>, Zuker MFE 2D folding, dimer/hairpin matrix, multiplex checks,
+                and persistent multi-set Primer Database with synthesis order export.
+              </p>
+            </article>
+            <article class="card highlight-card">
+              <h3>Resizable KO &amp; Point Mutation Nodes</h3>
+              <p>
+                Drag-and-resize 3-column connected card workspaces for Split-Marker knockout
+                (<code>1F–8R</code> with custom insertion cassettes) and overlap-extension point
+                mutation (direct AA-to-AA substitution and codon-aligned viewer).
+              </p>
+            </article>
+            <article class="card highlight-card">
+              <h3>Plasmids, Cloning &amp; Trace Alignment</h3>
+              <p>
+                Circular/linear plasmid maps with collision-free enzyme labels, dual-site
+                insertion, simulated agarose gels, Golden Gate, Gibson, Gateway BP/LR, multi-track
+                genome browsing, and peak-anchored Sanger <code>.ab1</code> alignment.
+              </p>
+            </article>
+            <article class="card highlight-card">
+              <h3>Whiteboard (.md) &amp; 45-Tool AI CLI</h3>
+              <p>
+                Bidirectional plain-text Markdown lab notes (5-color highlights, below-sequence
+                RC, auto PCR summary cards) seamlessly integrated with
+                <code>primerman-cli</code> and its built-in JSON-RPC 2.0 MCP stdio server.
+              </p>
+            </article>
+          </div>
+        </div>
+
+        <div class="container section">
+          <div class="section-head">
+            <h2>Explore Documentation by Menu Bar &amp; Workspace</h2>
+            <p>
+              Every guide mirrors the layout of the desktop application from left to right.
+              Select any card below to jump straight into the corresponding document.
+            </p>
+          </div>
+
+          <div class="doc-grid">
+            <a class="card doc-card" href="#doc/MENU_BAR.md">
+              <div class="doc-card-tag">Top Menu Bar</div>
+              <h3>Menu Bar Reference</h3>
+              <p>
+                <code>File</code> · <code>View</code> · <code>Function</code> ·
+                <code>Translate</code> · <code>Report</code> · <code>Graph</code> ·
+                <code>Window</code> · <code>Help</code> · shortcuts, language &amp; theme toggles.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/PRIMER_AND_SEQUENCE.md">
+              <div class="doc-card-tag">Workspaces</div>
+              <h3>Sequence Manager &amp; Primer Design</h3>
+              <p>
+                <code>Sequence Manager</code> · <code>Primer Design</code> · <code>Primer</code>
+                (Oligo Tools) · <code>Multiplex</code> · <code>Database</code>.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/KO_AND_MUTATION.md">
+              <div class="doc-card-tag">Workspaces</div>
+              <h3>Knockout &amp; Point Mutation</h3>
+              <p>
+                <code>Knockout (1F-8R)</code> custom cassettes &amp; resizable node graph ·
+                <code>Point Mutation</code> AA/SNP viewer &amp; bottom OE-PCR workspace.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/GENOME_AND_ANALYSIS.md">
+              <div class="doc-card-tag">Workspaces</div>
+              <h3>Genome Browser &amp; Sequence Analysis</h3>
+              <p>
+                <code>Genome Browser</code> · <code>Trace Align</code> (<code>.ab1</code>) ·
+                <code>Enzyme</code> (214) · <code>Motif</code> (67) · <code>Align</code>.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/PLASMID_CLONING_WHITEBOARD.md">
+              <div class="doc-card-tag">Workspaces</div>
+              <h3>Plasmid Map, Cloning &amp; Whiteboard</h3>
+              <p>
+                <code>Plasmid Map</code> · <code>Cloning</code> (Gel/Ligation/GG/Gibson/Gateway) ·
+                <code>Whiteboard (.md)</code> notes &amp; card boards.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/AI_CLI_GUIDE.md">
+              <div class="doc-card-tag">Automation</div>
+              <h3>AI-Agent CLI &amp; MCP Server</h3>
+              <p>
+                Complete reference for all <strong>45</strong> <code>primerman-cli</code> tools,
+                JSON envelopes, NDJSON batch pipelines, and MCP configuration.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/THERMODYNAMICS_AND_DATA.md">
+              <div class="doc-card-tag">Reference</div>
+              <h3>Thermodynamics &amp; Reference Data</h3>
+              <p>
+                Salt-corrected nearest-neighbor formulas, rating weights, embedded
+                <code>assets/</code> tables, and <code>data/</code> third-party exclusions.
+              </p>
+            </a>
+
+            <a class="card doc-card" href="#doc/README.md">
+              <div class="doc-card-tag">Hub</div>
+              <h3>Full Documentation Index</h3>
+              <p>
+                Unified index mapping all 8 top menus, 15 workspace tabs, and every global
+                keyboard shortcut.
+              </p>
+            </a>
+          </div>
+        </div>
+
+        <div class="container section">
+          <div class="section-head">
+            <h2>Quick Start</h2>
+          </div>
+          <div class="quickstart-grid">
+            <div class="card">
+              <h3>Build &amp; Run Locally</h3>
+              <pre><code># Launch on Windows (auto-builds release if missing)
+.\run.ps1
+
+# Manual build &amp; tests
+cargo test
+cargo build --release
+
+# Build local Windows installer
+.\packaging\windows\build_local_installer.ps1</code></pre>
+            </div>
+            <div class="card">
+              <h3>Connect AI Agents via MCP</h3>
+              <pre><code>{
+  "mcpServers": {
+    "primerman": {
+      "command": "/path/to/primerman-cli",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <footer class="site-footer">
+          <div class="container footer-inner">
+            <p>
+              <strong>primerMAN</strong> source code is licensed under the
+              <a
+                href="https://github.com/zardda/primerMAN/blob/main/LICENSE"
+                target="_blank"
+                rel="noopener noreferrer"
+                >MIT License</a
+              >
+              (Copyright &copy; 2026 zardda). Upstream MIT knockout portions derived from
+              <a
+                href="https://github.com/HaidonKing/fg-knockout-primer-designer"
+                target="_blank"
+                rel="noopener noreferrer"
+                >HaidonKing/fg-knockout-primer-designer</a
+              >.
+            </p>
+            <p>
+              Bundled <em>Fusarium graminearum</em> PH-1 data (<code>data/</code>, NWAFU FgBase
+              <code>YL 1.0</code>, Lu et al., 2022) is excluded from the MIT License. See
+              <a
+                href="https://github.com/zardda/primerMAN/blob/main/data/README.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                >data/README.md</a
+              >,
+              <a
+                href="https://github.com/zardda/primerMAN/blob/main/THIRD_PARTY_NOTICES.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                >THIRD_PARTY_NOTICES.md</a
+              >, and
+              <a
+                href="https://github.com/zardda/primerMAN/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Notice &amp; Takedown (Issues)</a
+              >.
+            </p>
+          </div>
+        </footer>
+      </section>
+
+      <!-- DOCUMENT VIEW -->
+      <section id="view-doc" class="view hidden" aria-label="Documentation Reader">
+        <div class="docs-shell">
+          <aside class="sidebar" id="docs-sidebar" aria-label="Document Navigation">
+            <div class="search-box">
+              <input
+                type="search"
+                id="doc-search"
+                placeholder="Search documentation..."
+                autocomplete="off"
+                aria-label="Search documentation"
+              />
+              <button
+                type="button"
+                id="doc-search-clear"
+                class="search-clear hidden"
+                aria-label="Clear search"
+              >
+                &times;
+              </button>
+            </div>
+            <div id="search-results" class="search-results hidden"></div>
+            <nav id="sidebar-nav" class="sidebar-nav" aria-label="Guides"></nav>
+          </aside>
+
+          <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
+
+          <article class="doc-main">
+            <div class="doc-toolbar">
+              <button
+                type="button"
+                class="icon-btn sidebar-toggle"
+                id="sidebar-toggle"
+                aria-label="Toggle document sidebar"
+              >
+                &#9776; Docs
+              </button>
+              <div class="breadcrumb" id="doc-breadcrumb"></div>
+              <a
+                class="edit-link"
+                id="doc-github-link"
+                href="https://github.com/zardda/primerMAN/tree/main/docs"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                View source on GitHub &#8599;
+              </a>
+            </div>
+            <div id="doc-content" class="markdown-body">
+              <p class="loading-text">Loading document...</p>
+            </div>
+            <nav class="doc-pager" id="doc-pager" aria-label="Previous and Next Pages"></nav>
+          </article>
+
+          <aside class="toc-pane" aria-label="On this page">
+            <div class="toc-title">On this page</div>
+            <nav id="doc-toc" class="toc-nav"></nav>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <script src="assets/site.js"></script>
+  </body>
+</html>

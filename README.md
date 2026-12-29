@@ -2,6 +2,8 @@
 
 Open-source Rust + `egui`/`eframe` desktop suite for primer design, Split-Marker gene knockout, overlap-extension point mutation, plasmid mapping, molecular cloning, genome browsing, Sanger chromatogram alignment, and Markdown whiteboard note-taking — paired with the zero-dependency **`primerman-cli` / MCP** automation server (45 AI-callable tools).
 
+**[Live Documentation Site](https://zardda.github.io/primerMAN/)** · **[Document Reader](https://zardda.github.io/primerMAN/#doc/README.md)** · **[Menu Bar Reference](https://zardda.github.io/primerMAN/#doc/MENU_BAR.md)** · **[Releases](https://github.com/zardda/primerMAN/releases)**
+
 ## Documentation (Organized by Menu Bar)
 
 Feature guides are organized to follow the **Top Menu Bar** and **Workspace Ribbon**. Start at the **[Documentation Hub](docs/README.md)** or jump directly to a guide:
