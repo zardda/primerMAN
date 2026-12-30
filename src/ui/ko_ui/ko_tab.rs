@@ -34,6 +34,8 @@ pub struct KoCardState {
     pub svg: String,
     pub svg_rgba: Option<(u32, u32, Vec<u8>)>,
     pub texture: Option<TextureHandle>,
+    pub map_spec: Option<crate::model::primer_map::PrimerMapSpec>,
+    pub map_ui: crate::ui::whiteboard_ui::PrimerMapUiState,
     pub outcome: DesignOutcome,
 }
 
@@ -60,6 +62,8 @@ impl KoCardState {
                     svg,
                     svg_rgba: None,
                     texture: None,
+                    map_spec: None,
+                    map_ui: crate::ui::whiteboard_ui::PrimerMapUiState::default(),
                     outcome: o,
                 }
             }
@@ -72,6 +76,7 @@ impl KoCardState {
                     .iter()
                     .map(|k| r.primers[*k].seq.clone())
                     .collect();
+                let map_spec = Some(crate::model::primer_map::build_ko_primer_map(r, None));
                 Self {
                     gene: r.gene.clone(),
                     failed: false,
@@ -86,9 +91,22 @@ impl KoCardState {
                     svg,
                     svg_rgba: None,
                     texture: None,
+                    map_spec,
+                    map_ui: crate::ui::whiteboard_ui::PrimerMapUiState::default(),
                     outcome: o,
                 }
             }
+        }
+    }
+
+    pub fn rebuild_map_spec(&mut self, ds: Option<&crate::ko::genome::GenomeDataset>) {
+        if let DesignOutcome::Ok(r) = &self.outcome {
+            self.map_spec = Some(crate::model::primer_map::build_ko_primer_map(r, ds));
+            self.map_ui.selected_primer = None;
+            self.map_ui.selected_feature = None;
+            self.map_ui.selected_amplicon = None;
+        } else {
+            self.map_spec = None;
         }
     }
 
@@ -550,6 +568,23 @@ pub enum KoAction {
     ExportGraphToWhiteboard {
         gene_idx: usize,
     },
+    ExportInteractiveMd {
+        gene_idx: usize,
+    },
+    AppendInteractiveMd {
+        gene_idx: usize,
+    },
+    SaveInteractiveMdFile {
+        gene_idx: usize,
+    },
+    SendRawSeqToManager {
+        name: String,
+        desc: String,
+        seq: String,
+    },
+    SendToGenomeBrowser {
+        gene_idx: usize,
+    },
 }
 
 pub struct KoTabState {
@@ -558,6 +593,7 @@ pub struct KoTabState {
     pub last_ignore: String,
     pub status: String,
     pub busy: bool,
+    pub auto_sync_md: bool,
     pub cards: Vec<KoCardState>,
     pub active_gene_idx: usize,
     pub canvas: CardCanvasState,
@@ -578,6 +614,7 @@ impl Default for KoTabState {
             canvas: CardCanvasState::default(),
             lnc_modal: LncModalState::default(),
             custom_marker_modal: CustomMarkerModalState::default(),
+            auto_sync_md: false,
         }
     }
 }
@@ -731,6 +768,8 @@ impl KoTabState {
         };
         let mut auto_layout = false;
         let mut export_wb = false;
+        let mut export_md = false;
+        let mut send_browser = false;
         draw_canvas_toolbar(
             ui,
             &mut self.canvas,
@@ -738,6 +777,9 @@ impl KoTabState {
             dark,
             &mut auto_layout,
             &mut export_wb,
+            &mut export_md,
+            &mut send_browser,
+            &mut self.auto_sync_md,
         );
         if auto_layout {
             ko_default_layout(&mut self.canvas, layout_key);
@@ -749,6 +791,24 @@ impl KoTabState {
                 });
             } else {
                 self.status = "请先生成引物，再导出连线卡片到白板 (.md)".to_string();
+            }
+        }
+        if export_md {
+            if active_ok.is_some() {
+                actions.push(KoAction::ExportInteractiveMd {
+                    gene_idx: active_idx,
+                });
+            } else {
+                self.status = "请先生成敲除引物，再生成交互式 MD 图谱".to_string();
+            }
+        }
+        if send_browser {
+            if active_ok.is_some() {
+                actions.push(KoAction::SendToGenomeBrowser {
+                    gene_idx: active_idx,
+                });
+            } else {
+                self.status = "请先生成敲除引物，再置入基因组浏览器".to_string();
             }
         }
 
@@ -1747,10 +1807,17 @@ impl KoTabState {
             }
         }
 
-        // ===== RETAINED 8-PRIMER VISUALIZATION PAGE (Full-Width Crisp Schematic) =====
+        // ===== RETAINED 8-PRIMER VISUALIZATION PAGE (Interactive MD Map for Ok, SVG Diagnostics for Failed) =====
         if !self.cards.is_empty() {
             ui.add_space(10.0);
-            render_schematic_only_card(ctx, ui, &mut self.cards[active_idx], dark, &mut actions);
+            render_schematic_only_card(
+                ctx,
+                ui,
+                &mut self.cards[active_idx],
+                active_idx,
+                dark,
+                &mut actions,
+            );
         }
 
         // Custom Marker / Sequence Interface Modal
@@ -2243,13 +2310,19 @@ fn render_schematic_only_card(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     card: &mut KoCardState,
+    gene_idx: usize,
     dark: bool,
     actions: &mut Vec<KoAction>,
 ) {
     theme::card_frame(dark).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
+            let heading = if !card.failed && !card.miss {
+                format!("🗺 {} 交互式引物位置图（可点击查看序列 · 同 MD 图谱）", card.gene)
+            } else {
+                format!("📊 {} 失败原因位置图", card.gene)
+            };
             ui.label(
-                RichText::new(format!("📊 {} 8 条引物位置可视化", card.gene))
+                RichText::new(heading)
                     .size(15.0)
                     .strong()
                     .color(if dark { Color32::WHITE } else { NAVY }),
@@ -2290,6 +2363,29 @@ fn render_schematic_only_card(
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !card.failed && !card.miss {
+                    if theme::mini_btn(ui, "💾 导出 .md", dark).clicked() {
+                        actions.push(KoAction::SaveInteractiveMdFile { gene_idx });
+                    }
+                    if theme::mini_btn(ui, "➕ 追加到白板 MD", dark).clicked() {
+                        actions.push(KoAction::AppendInteractiveMd { gene_idx });
+                    }
+                    let send_md_btn = egui::Button::new(
+                        RichText::new("📄 发送到白板 MD")
+                            .size(11.6)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(if dark {
+                        Color32::from_rgb(37, 99, 235)
+                    } else {
+                        Color32::from_rgb(29, 78, 216)
+                    })
+                    .corner_radius(CornerRadius::same(6));
+                    if ui.add(send_md_btn).clicked() {
+                        actions.push(KoAction::ExportInteractiveMd { gene_idx });
+                    }
+                }
                 let suffix = if card.failed {
                     "_失败原因位置图"
                 } else {
@@ -2369,31 +2465,77 @@ fn render_schematic_only_card(
         ui.add_space(6.0);
         ui.separator();
 
-        let gene_name = card.gene.clone();
-        if let Some(tex) = card.ensure_texture(ctx) {
-            let size = tex.size_vec2();
-            let max_w = ui.available_width().max(200.0);
-            let display_w = max_w.min(1120.0);
-            let display_h = if size.x > 0.0 {
-                display_w * (size.y / size.x)
-            } else {
-                220.0
-            };
-            ui.add_space(6.0);
-            let img_resp = ui
-                .add(
-                    egui::Image::new((tex.id(), egui::vec2(display_w, display_h)))
-                        .corner_radius(CornerRadius::same(6))
-                        .sense(egui::Sense::click()),
-                )
-                .on_hover_text("点击放大查看 8 条引物位置图示");
-            if img_resp.clicked() {
-                actions.push(KoAction::ZoomSvg {
-                    title: format!("{} 8 条引物位置图示", gene_name),
-                    texture: tex.clone(),
-                });
+        if !card.failed && !card.miss {
+            if card.map_spec.is_none() {
+                if let DesignOutcome::Ok(r) = &card.outcome {
+                    card.map_spec = Some(crate::model::primer_map::build_ko_primer_map(r, None));
+                }
             }
-            ui.add_space(4.0);
+            if let Some(spec) = &card.map_spec {
+                ui.add_space(6.0);
+                let mut embed_actions = Vec::new();
+                crate::ui::whiteboard_ui::render_primer_map_interactive(
+                    ui,
+                    10_000 + gene_idx,
+                    spec,
+                    &mut card.map_ui,
+                    dark,
+                    true,
+                    &mut embed_actions,
+                );
+                for ea in embed_actions {
+                    match ea {
+                        crate::ui::whiteboard_ui::PrimerMapEmbedAction::CopyText(text, toast) => {
+                            actions.push(KoAction::CopyText(text, toast));
+                        }
+                        crate::ui::whiteboard_ui::PrimerMapEmbedAction::SendToZukerFold {
+                            name,
+                            seq,
+                        } => {
+                            actions.push(KoAction::PrimerMenu(PrimerMenuAction::Fold2D {
+                                name,
+                                seq,
+                                partner_seq: None,
+                            }));
+                        }
+                        crate::ui::whiteboard_ui::PrimerMapEmbedAction::SendToSeqManager {
+                            name,
+                            desc,
+                            seq,
+                        } => {
+                            actions.push(KoAction::SendRawSeqToManager { name, desc, seq });
+                        }
+                    }
+                }
+                ui.add_space(4.0);
+            }
+        } else {
+            let gene_name = card.gene.clone();
+            if let Some(tex) = card.ensure_texture(ctx) {
+                let size = tex.size_vec2();
+                let max_w = ui.available_width().max(200.0);
+                let display_w = max_w.min(1120.0);
+                let display_h = if size.x > 0.0 {
+                    display_w * (size.y / size.x)
+                } else {
+                    220.0
+                };
+                ui.add_space(6.0);
+                let img_resp = ui
+                    .add(
+                        egui::Image::new((tex.id(), egui::vec2(display_w, display_h)))
+                            .corner_radius(CornerRadius::same(6))
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("点击放大查看失败原因位置图示");
+                if img_resp.clicked() {
+                    actions.push(KoAction::ZoomSvg {
+                        title: format!("{} 失败原因位置图示", gene_name),
+                        texture: tex.clone(),
+                    });
+                }
+                ui.add_space(4.0);
+            }
         }
 
         if card.failed || card.miss {

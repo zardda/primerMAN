@@ -1,7 +1,8 @@
 use crate::genome_browser::parsers::{load_fasta, load_gtf_or_gff3, load_track_auto};
 use crate::genome_browser::{
     extract_sequence_with_flanks, format_fasta_wrapped, parse_locus, AnnotationTrack,
-    BrowserGenome, DataTrack, ExtractedSequence, FlankExtractOptions, RegionOfInterest, TrackData,
+    BrowserGenome, DataTrack, ExtractedSequence, FlankExtractOptions, PrimerTrackFeature,
+    RegionOfInterest, TrackData,
 };
 use crate::model::codon::{load_embedded_codon_tables, CodonTable};
 use crate::model::iupac::{complement_base, gc_percent};
@@ -97,6 +98,7 @@ pub struct GenomeBrowserState {
     // Selection & context menu
     drag_select_anchor: Option<usize>,
     pub selection: Option<(String, usize, usize)>,
+    pub selected_primer_info: Option<PrimerTrackFeature>,
     context_menu: Option<BrowserContextMenu>,
     context_pos: egui::Pos2,
 
@@ -137,6 +139,7 @@ impl Default for GenomeBrowserState {
             busy: false,
             drag_select_anchor: None,
             selection: None,
+            selected_primer_info: None,
             context_menu: None,
             context_pos: egui::Pos2::ZERO,
             flank_modal: FlankModalState::default(),
@@ -151,6 +154,105 @@ impl Default for GenomeBrowserState {
 }
 
 impl GenomeBrowserState {
+    /// Ensure the Genome Browser has the given KO `GenomeDataset` loaded (genome + gene annotations).
+    pub fn ensure_genome_from_ko_dataset(
+        &mut self,
+        ds: &crate::ko::genome::GenomeDataset,
+        profile_name: &str,
+        chrom_hint: &str,
+    ) {
+        let already_has = self
+            .genome
+            .as_ref()
+            .map(|g| g.chroms.contains_key(chrom_hint))
+            .unwrap_or(false);
+        if already_has {
+            return;
+        }
+        let mut chrom_order: Vec<String> = ds.seqs.keys().cloned().collect();
+        chrom_order.sort();
+        let mut by_chrom: std::collections::HashMap<String, Vec<crate::genome_browser::GeneFeature>> =
+            std::collections::HashMap::new();
+        for g in ds.genes.values() {
+            by_chrom
+                .entry(g.seqid.clone())
+                .or_default()
+                .push(crate::genome_browser::GeneFeature {
+                    id: g.id.clone(),
+                    name: g.id.clone(),
+                    chrom: g.seqid.clone(),
+                    start: g.start.max(1) as usize,
+                    end: g.end.max(g.start).max(1) as usize,
+                    strand: g.strand,
+                    feature_type: "gene".to_string(),
+                    exons: g
+                        .exon_sets
+                        .first()
+                        .map(|v| {
+                            v.iter()
+                                .map(|&(s, e)| (s.max(1) as usize, e.max(s).max(1) as usize))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cds: g
+                        .cds
+                        .iter()
+                        .map(|&(s, e)| (s.max(1) as usize, e.max(s).max(1) as usize))
+                        .collect(),
+                });
+        }
+        let mut ann = AnnotationTrack {
+            name: format!("{profile_name} Annotation"),
+            by_chrom,
+            max_len_by_chrom: std::collections::HashMap::new(),
+            id_index: std::collections::HashMap::new(),
+        };
+        ann.finalize();
+        self.genome = Some(BrowserGenome {
+            name: profile_name.to_string(),
+            chrom_order,
+            chroms: ds.seqs.clone(),
+        });
+        self.annotation = Some(ann);
+        self.active_chrom = chrom_hint.to_string();
+    }
+
+    /// Overlay (or replace by name) a primer track and jump the viewport cleanly to `[focus_start, focus_end]`.
+    pub fn push_primer_track(
+        &mut self,
+        track_name: String,
+        chrom: String,
+        primers: Vec<PrimerTrackFeature>,
+        focus_start: usize,
+        focus_end: usize,
+    ) {
+        let mut by_chrom: std::collections::HashMap<String, Vec<PrimerTrackFeature>> =
+            std::collections::HashMap::new();
+        for p in primers {
+            by_chrom.entry(p.chrom.clone()).or_default().push(p);
+        }
+        if let Some(existing) = self.tracks.iter_mut().find(|t| t.name == track_name) {
+            existing.data = TrackData::Primers { by_chrom };
+            existing.visible = true;
+            existing.height = 68.0;
+        } else {
+            let id = self.next_track_id;
+            self.next_track_id += 1;
+            self.tracks.push(DataTrack {
+                id,
+                name: track_name.clone(),
+                format_label: "PRIMER".to_string(),
+                visible: true,
+                color: [37, 99, 235],
+                height: 68.0,
+                data: TrackData::Primers { by_chrom },
+            });
+        }
+        self.selected_primer_info = None;
+        self.jump_to_range(&chrom, focus_start.max(1), focus_end.max(focus_start + 10));
+        self.status_msg = format!("Loaded primer track '{track_name}' at {chrom}:{focus_start}-{focus_end}");
+    }
+
     pub fn poll_events(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             self.busy = false;
@@ -587,6 +689,40 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
                     "内置禾谷镰孢 PH-1（NWAFU FgBase YL 1.0，Lu et al., 2022）— 不适用 MIT 许可，详见 data/README.md",
                 ));
             }
+            if app.browser_state.genome.is_some()
+                && ui
+                    .button(tr(zh, "📄 → Interactive MD", "📄 置入交互式 MD"))
+                    .on_hover_text(tr(
+                        zh,
+                        "Send current selection (or viewport) with genes & overlaid primers to an interactive Markdown map",
+                        "将当前选区（或视野）的基因特征与叠加引物一键生成可点击交互式 MD 文档",
+                    ))
+                    .clicked()
+            {
+                let (chrom, s, e) = if let Some((sc, ss, se)) = app.browser_state.selection.clone() {
+                    (sc, ss, se)
+                } else {
+                    (
+                        app.browser_state.active_chrom.clone(),
+                        app.browser_state.view_start.max(1.0) as usize,
+                        app.browser_state.view_end.max(1.0) as usize,
+                    )
+                };
+                let spec = crate::model::primer_map::build_browser_primer_map(
+                    &chrom,
+                    s,
+                    e,
+                    app.browser_state.genome.as_ref(),
+                    app.browser_state.annotation.as_ref(),
+                    &app.browser_state.tracks,
+                );
+                app.whiteboard.open_interactive_md_doc(spec.to_markdown(), false);
+                app.active_tab = WorkspaceTab::Whiteboard;
+                app.set_status(
+                    format!("Sent browser snapshot ({chrom}:{s}..{e}) to interactive Markdown map."),
+                    false,
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(&app.browser_state.status_msg)
@@ -840,6 +976,73 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
             );
         });
         return;
+    }
+
+    // --- Selected Overlaid Primer Detail Strip ---
+    if let Some(pf) = app.browser_state.selected_primer_info.clone() {
+        let strip_bg = if dark {
+            egui::Color32::from_rgb(20, 28, 42)
+        } else {
+            egui::Color32::from_rgb(239, 246, 255)
+        };
+        let strip_border = if dark {
+            egui::Color32::from_rgb(59, 130, 246)
+        } else {
+            egui::Color32::from_rgb(147, 197, 253)
+        };
+        egui::Frame::new()
+            .fill(strip_bg)
+            .stroke(egui::Stroke::new(1.0_f32, strip_border))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("🎯 {}", pf.name)).strong());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}:{}..{} ({}) | {} nt | Tm {:.1}°C | GC {:.1}%",
+                            pf.chrom, pf.start, pf.end, pf.strand, pf.seq_full.len(), pf.tm_c, pf.gc_pct
+                        ))
+                        .small()
+                        .monospace(),
+                    );
+                    if ui.small_button(tr(zh, "Copy Full", "复制全长")).clicked() {
+                        ctx.copy_text(pf.seq_full.clone());
+                        app.browser_state.status_msg = format!("Copied {}", pf.name);
+                    }
+                    if pf.tail.is_some() && ui.small_button(tr(zh, "Copy Core", "复制特异区")).clicked() {
+                        ctx.copy_text(pf.seq_core.clone());
+                        app.browser_state.status_msg = format!("Copied {} core", pf.name);
+                    }
+                    if ui.small_button(tr(zh, "Copy RC", "复制反向互补")).clicked() {
+                        ctx.copy_text(crate::model::iupac::reverse_complement(&pf.seq_full));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() {
+                            app.browser_state.selected_primer_info = None;
+                        }
+                    });
+                });
+                let tail_len = pf.tail.as_ref().map(|t| t.len()).unwrap_or(0);
+                let mut job = egui::text::LayoutJob::default();
+                for (i, ch) in pf.seq_full.chars().enumerate() {
+                    let col = if i < tail_len {
+                        egui::Color32::from_rgb(147, 51, 234)
+                    } else {
+                        crate::ui::base_color(ch, dark)
+                    };
+                    job.append(
+                        &ch.to_string(),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: egui::FontId::monospace(12.0),
+                            color: col,
+                            ..Default::default()
+                        },
+                    );
+                }
+                ui.label(job);
+            });
     }
 
     // --- Main Multi-Track Genomic Canvas ---
@@ -1659,6 +1862,130 @@ fn draw_genomic_canvas(
                     }
                 }
             }
+            TrackData::Primers { by_chrom } => {
+                if let Some(list) = by_chrom.get(&chrom) {
+                    let clicked_pos = if resp.clicked() {
+                        resp.interact_pointer_pos()
+                    } else {
+                        None
+                    };
+                    let mut lane_idx = 0usize;
+                    for pf in list {
+                        if (pf.end as f64) < v_start || (pf.start as f64) > v_end {
+                            continue;
+                        }
+                        let x0 = bp_to_x(pf.start as f64).max(plot_x0);
+                        let x1 = bp_to_x((pf.end + 1) as f64).min(plot_x0 + plot_w);
+                        let (lx, rx) = if x1 - x0 < 18.0 {
+                            let mid = (x0 + x1) * 0.5;
+                            ((mid - 9.0).max(plot_x0), (mid + 9.0).min(plot_x0 + plot_w))
+                        } else {
+                            (x0, x1)
+                        };
+                        let py = y + 22.0 + ((lane_idx % 2) as f32) * 26.0;
+                        lane_idx += 1;
+                        let col = if pf.strand == '+' {
+                            egui::Color32::from_rgb(37, 99, 235)
+                        } else {
+                            egui::Color32::from_rgb(234, 88, 12)
+                        };
+                        let body = if pf.strand == '+' {
+                            egui::Rect::from_min_max(
+                                egui::pos2(lx, py - 4.0),
+                                egui::pos2((rx - 6.0).max(lx + 2.0), py + 4.0),
+                            )
+                        } else {
+                            egui::Rect::from_min_max(
+                                egui::pos2((lx + 6.0).min(rx - 2.0), py - 4.0),
+                                egui::pos2(rx, py + 4.0),
+                            )
+                        };
+                        let head = if pf.strand == '+' {
+                            vec![
+                                egui::pos2(rx, py),
+                                egui::pos2((rx - 7.0).max(lx), py - 6.5),
+                                egui::pos2((rx - 7.0).max(lx), py + 6.5),
+                            ]
+                        } else {
+                            vec![
+                                egui::pos2(lx, py),
+                                egui::pos2((lx + 7.0).min(rx), py - 6.5),
+                                egui::pos2((lx + 7.0).min(rx), py + 6.5),
+                            ]
+                        };
+                        painter.rect_filled(body, egui::CornerRadius::same(2), col);
+                        painter.add(egui::Shape::convex_polygon(head, col, egui::Stroke::NONE));
+                        if pf.tail.is_some() {
+                            let trect = if pf.strand == '+' {
+                                egui::Rect::from_min_max(
+                                    egui::pos2((lx - 8.0).max(plot_x0), py - 3.5),
+                                    egui::pos2(lx, py + 3.5),
+                                )
+                            } else {
+                                egui::Rect::from_min_max(
+                                    egui::pos2(rx, py - 3.5),
+                                    egui::pos2((rx + 8.0).min(plot_x0 + plot_w), py + 3.5),
+                                )
+                            };
+                            painter.rect_filled(
+                                trect,
+                                egui::CornerRadius::same(2),
+                                egui::Color32::from_rgb(147, 51, 234),
+                            );
+                        }
+                        let is_sel = app
+                            .browser_state
+                            .selected_primer_info
+                            .as_ref()
+                            .map(|s| s.name == pf.name && s.start == pf.start)
+                            .unwrap_or(false);
+                        let hit = egui::Rect::from_min_max(
+                            egui::pos2(lx - 4.0, py - 9.0),
+                            egui::pos2(rx + 4.0, py + 9.0),
+                        );
+                        if is_sel {
+                            painter.rect_stroke(
+                                hit,
+                                egui::CornerRadius::same(3),
+                                egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(250, 204, 21)),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                        let short = pf.name.rsplit('_').next().unwrap_or(&pf.name);
+                        painter.text(
+                            egui::pos2((lx + rx) * 0.5, py - 9.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            short,
+                            egui::FontId::monospace(9.5),
+                            if dark {
+                                egui::Color32::from_rgb(226, 232, 240)
+                            } else {
+                                egui::Color32::from_rgb(30, 41, 59)
+                            },
+                        );
+                        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                            if hit.contains(pos) {
+                                hover_tip = Some(format!(
+                                    "{} ({})\n{}:{}..{} | {} nt | Tm {:.1}°C | GC {:.1}%\n(Click to view sequence)",
+                                    pf.name,
+                                    pf.strand,
+                                    pf.chrom,
+                                    pf.start,
+                                    pf.end,
+                                    pf.seq_full.len(),
+                                    pf.tm_c,
+                                    pf.gc_pct
+                                ));
+                            }
+                        }
+                        if let Some(cp) = clicked_pos {
+                            if hit.contains(cp) {
+                                app.browser_state.selected_primer_info = Some(pf.clone());
+                            }
+                        }
+                    }
+                }
+            }
             TrackData::Ab1(_) => {}
         }
         y += th;
@@ -1905,6 +2232,23 @@ fn draw_context_menu(app: &mut PrimerManApp, ctx: &egui::Context, zh: bool) {
                                     send_seq_to_primer_design(app, format!("{}_{}_{}", chrom, start, end), ext.header, ext.sequence);
                                 }
                             }
+                            close = true;
+                        }
+                        if ui.button(tr(zh, "Send to Interactive MD Map", "一键置入交互式 MD 文档")).clicked() {
+                            let spec = crate::model::primer_map::build_browser_primer_map(
+                                &chrom,
+                                start,
+                                end,
+                                app.browser_state.genome.as_ref(),
+                                app.browser_state.annotation.as_ref(),
+                                &app.browser_state.tracks,
+                            );
+                            app.whiteboard.open_interactive_md_doc(spec.to_markdown(), false);
+                            app.active_tab = WorkspaceTab::Whiteboard;
+                            app.set_status(
+                                format!("Sent selection ({chrom}:{start}..{end}) to interactive Markdown map."),
+                                false,
+                            );
                             close = true;
                         }
                         if ui.button(tr(zh, "Save as Region of Interest (ROI)", "保存为 ROI 标记区域")).clicked() {

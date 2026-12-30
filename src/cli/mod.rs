@@ -18,6 +18,7 @@ pub enum OutputFormat {
     Json,
     Compact,
     Text,
+    Markdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +130,20 @@ impl CliOutcome {
                 serde_json::to_string(&self.envelope).unwrap_or_else(|_| "{}".to_string())
             }
             OutputFormat::Text => render_text_summary(&self.envelope),
+            OutputFormat::Markdown => {
+                if self.envelope.ok {
+                    if let Some(md) = self
+                        .envelope
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("interactive_md"))
+                        .and_then(|v| v.as_str())
+                    {
+                        return md.to_string();
+                    }
+                }
+                render_text_summary(&self.envelope)
+            }
         }
     }
 }
@@ -204,6 +219,7 @@ pub fn run_cli(args: &[String]) -> CliOutcome {
                     "json" | "pretty" => format = OutputFormat::Json,
                     "compact" | "jsonl" => format = OutputFormat::Compact,
                     "text" | "human" => format = OutputFormat::Text,
+                    "md" | "markdown" => format = OutputFormat::Markdown,
                     // Allow `--format openai|mcp` to pass through to `schema` subcommand
                     "openai" | "mcp" => {
                         flags.insert("schema_format".to_string(), Value::String(val));
@@ -214,7 +230,7 @@ pub fn run_cli(args: &[String]) -> CliOutcome {
                                 "cli",
                                 CliError::invalid_arg(
                                     format!("Unsupported --format '{}'", other),
-                                    Some("Use json, compact, text (or openai/mcp for `schema`)."),
+                                    Some("Use json, compact, text, md (or openai/mcp for `schema`)."),
                                 ),
                             ),
                             format,
@@ -390,6 +406,9 @@ pub fn run_cli(args: &[String]) -> CliOutcome {
     }
     for (k, v) in flags {
         merged.insert(k, v);
+    }
+    if format == OutputFormat::Markdown {
+        merged.entry("include_md".to_string()).or_insert(Value::Bool(true));
     }
 
     // Resolve command name: supports `schema`, `primer tm`, `primer_tm`, or `primer.tm`
@@ -824,7 +843,7 @@ fn build_help_payload(topic: &[String]) -> Value {
     json!({
         "name": "primerman-cli",
         "version": env!("CARGO_PKG_VERSION"),
-        "usage": "primerman-cli <group> <subcommand> [options | --json '{...}'] [--format json|compact|text]",
+        "usage": "primerman-cli <group> <subcommand> [options | --json '{...}'] [--format json|compact|text|md]",
         "special_modes": [
             "primerman-cli schema [--format json|openai|mcp]   # Machine-readable AI tool schemas",
             "primerman-cli batch [--input jobs.jsonl]          # Streaming NDJSON batch runner",

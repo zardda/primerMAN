@@ -132,7 +132,7 @@ pub struct MdDnaBlock {
 }
 
 /// Block-level AST element for native `egui` rich Markdown preview rendering.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MdBlock {
     Heading {
         level: u8,
@@ -157,6 +157,21 @@ pub enum MdBlock {
         content: String,
         is_dna: bool,
         block_index: usize,
+    },
+    PrimerMap {
+        block_index: usize,
+        spec: crate::model::primer_map::PrimerMapSpec,
+    },
+    Details {
+        id_index: usize,
+        summary: String,
+        default_open: bool,
+        body_blocks: Vec<MdBlock>,
+    },
+    Table {
+        id_index: usize,
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
     },
     HorizontalRule,
 }
@@ -583,6 +598,54 @@ pub fn extract_dna_blocks(md: &str) -> Vec<MdDnaBlock> {
     blocks
 }
 
+/// Strip simple inline HTML tags (`<b>`, `<strong>`, `<i>`, `<code>`, etc.) while keeping text.
+fn strip_simple_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+fn is_md_table_row(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('|') && t.ends_with('|') && t.len() >= 3
+}
+
+fn is_md_table_separator(line: &str) -> bool {
+    let t = line.trim();
+    if !is_md_table_row(t) {
+        return false;
+    }
+    let inner = t.trim_matches('|');
+    if inner.trim().is_empty() {
+        return false;
+    }
+    inner.split('|').all(|cell| {
+        let c = cell.trim();
+        !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')) && c.contains('-')
+    })
+}
+
+fn parse_md_table_cells(line: &str) -> Vec<String> {
+    let t = line.trim().trim_start_matches('|').trim_end_matches('|');
+    t.split('|')
+        .map(|cell| {
+            let s = cell.trim();
+            s.strip_prefix('`')
+                .and_then(|r| r.strip_suffix('`'))
+                .unwrap_or(s)
+                .to_string()
+        })
+        .collect()
+}
+
 /// Parse a freeform Markdown document into block-level AST elements for native `egui` preview rendering.
 pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     let normalized = md.replace("\r\n", "\n").replace('\r', "\n");
@@ -590,6 +653,8 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     let mut blocks = Vec::new();
     let mut ann_counter = 0usize;
     let mut dna_block_idx = 0usize;
+    let mut details_idx = 0usize;
+    let mut table_idx = 0usize;
     let mut i = 0usize;
 
     while i < lines.len() {
@@ -604,6 +669,130 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
         // Skip standalone HTML comments (like board/card metadata comments if viewing a board in doc mode)
         if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
             i += 1;
+            continue;
+        }
+
+        // Ignore stray orphaned closing </details> tags
+        if trimmed.eq_ignore_ascii_case("</details>") {
+            i += 1;
+            continue;
+        }
+
+        // Native HTML collapsible block: `<details><summary>...</summary> ... </details>`
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("<details") {
+            let default_open = low
+                .split('>')
+                .next()
+                .map(|head| head.contains(" open"))
+                .unwrap_or(false);
+            let mut summary = String::new();
+            let mut inner_lines: Vec<&str> = Vec::new();
+
+            // Helper to extract <summary>...</summary> on the opening line
+            let after_open = if let Some(gt) = trimmed.find('>') {
+                &trimmed[gt + 1..]
+            } else {
+                ""
+            };
+            let mut found_close = false;
+            if let Some(s_pos) = after_open.to_ascii_lowercase().find("<summary>") {
+                let rest = &after_open[s_pos + 9..];
+                if let Some(e_pos) = rest.to_ascii_lowercase().find("</summary>") {
+                    summary = strip_simple_html_tags(&rest[..e_pos]);
+                    let trailing = rest[e_pos + 10..].trim();
+                    if let Some(d_end) = trailing.to_ascii_lowercase().find("</details>") {
+                        let before = trailing[..d_end].trim();
+                        if !before.is_empty() {
+                            inner_lines.push(before);
+                        }
+                        found_close = true;
+                    } else if !trailing.is_empty() {
+                        inner_lines.push(trailing);
+                    }
+                }
+            } else if !after_open.trim().is_empty() {
+                inner_lines.push(after_open.trim());
+            }
+
+            i += 1;
+            let mut in_fence = false;
+            let mut fence_char = '`';
+            while i < lines.len() && !found_close {
+                let cur_raw = lines[i];
+                let cur_t = cur_raw.trim();
+                let cur_low = cur_t.to_ascii_lowercase();
+                if cur_t.starts_with("```") || cur_t.starts_with("~~~") {
+                    let fc = cur_t.chars().next().unwrap_or('`');
+                    if !in_fence {
+                        in_fence = true;
+                        fence_char = fc;
+                    } else if fc == fence_char {
+                        in_fence = false;
+                    }
+                }
+                if !in_fence && summary.is_empty() {
+                    if let Some(s_pos) = cur_low.find("<summary>") {
+                        let rest = &cur_t[s_pos + 9..];
+                        if let Some(e_pos) = rest.to_ascii_lowercase().find("</summary>") {
+                            summary = strip_simple_html_tags(&rest[..e_pos]);
+                            let trailing = rest[e_pos + 10..].trim();
+                            if !trailing.is_empty() {
+                                inner_lines.push(trailing);
+                            }
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
+                if !in_fence {
+                    if let Some(d_end) = cur_low.find("</details>") {
+                        let before = cur_raw[..d_end.min(cur_raw.len())].trim();
+                        if !before.is_empty() {
+                            inner_lines.push(before);
+                        }
+                        i += 1;
+                        break;
+                    }
+                }
+                inner_lines.push(cur_raw);
+                i += 1;
+            }
+            if summary.is_empty() {
+                summary = "Details".to_string();
+            }
+            let inner_md = inner_lines.join("\n");
+            let body_blocks = parse_markdown_blocks(&inner_md);
+            let cur_id = details_idx;
+            details_idx += 1;
+            blocks.push(MdBlock::Details {
+                id_index: cur_id,
+                summary,
+                default_open,
+                body_blocks,
+            });
+            continue;
+        }
+
+        // Markdown pipe table
+        if is_md_table_row(trimmed)
+            && i + 1 < lines.len()
+            && is_md_table_separator(lines[i + 1])
+        {
+            let headers = parse_md_table_cells(trimmed);
+            i += 2;
+            let mut rows = Vec::new();
+            while i < lines.len() && is_md_table_row(lines[i]) {
+                rows.push(parse_md_table_cells(lines[i]));
+                i += 1;
+            }
+            let cur_id = table_idx;
+            table_idx += 1;
+            blocks.push(MdBlock::Table {
+                id_index: cur_id,
+                headers,
+                rows,
+            });
             continue;
         }
 
@@ -623,6 +812,17 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                 i += 1;
             }
             let content = body_lines.join("\n");
+            if lang == "primerman-map" {
+                if let Ok(spec) = crate::model::primer_map::PrimerMapSpec::from_json(&content) {
+                    let cur = dna_block_idx;
+                    dna_block_idx += 1;
+                    blocks.push(MdBlock::PrimerMap {
+                        block_index: cur,
+                        spec,
+                    });
+                    continue;
+                }
+            }
             let is_dna_lang = matches!(
                 lang.as_str(),
                 "dna" | "primer" | "seq" | "sequence" | "fasta" | "oligo"

@@ -8,6 +8,7 @@ pub mod motif;
 pub mod plasmid;
 pub mod preferences;
 pub mod primer;
+pub mod primer_map;
 pub mod search_params;
 pub mod sequence;
 pub mod whiteboard;

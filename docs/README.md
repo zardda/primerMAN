@@ -1,6 +1,6 @@
 # primerMAN Documentation Hub (Organized by Menu Bar)
 
-This documentation directory is organized following the `primerMAN v0.4.5` **Top Menu Bar (8 menus)** and **Workspace Ribbon (15 tabs)**, along with the `primerman-cli` / MCP automation guide and thermodynamic / dataset references.
+This documentation directory is organized following the `primerMAN v0.4.6` **Top Menu Bar (8 menus)** and **Workspace Ribbon (15 tabs)**, along with the `primerman-cli` / MCP automation guide and thermodynamic / dataset references.
 
 [← Back to README](../README.md)
 

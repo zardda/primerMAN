@@ -871,6 +871,7 @@ pub fn draw_primer_card_menu(
 }
 
 /// Draw the canvas toolbar (Pan/Zoom controls, Auto-Arrange, Export to Whiteboard .md).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_canvas_toolbar(
     ui: &mut egui::Ui,
     canvas: &mut CardCanvasState,
@@ -878,6 +879,9 @@ pub fn draw_canvas_toolbar(
     dark: bool,
     on_auto_layout: &mut bool,
     on_export_whiteboard: &mut bool,
+    on_interactive_md: &mut bool,
+    on_send_browser: &mut bool,
+    auto_sync_md: &mut bool,
 ) {
     let muted = theme::muted_color(dark);
     ui.horizontal_wrapped(|ui| {
@@ -893,8 +897,8 @@ pub fn draw_canvas_toolbar(
                 .color(muted),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::mini_btn(ui, "🗒 导出连线卡片到白板 (.md)", dark)
-                .on_hover_text("将当前所有连线卡片及下拉所选引物一键导入「白板 (.md)」")
+            if theme::mini_btn(ui, "🗒 导出连线卡片", dark)
+                .on_hover_text("将当前所有连线卡片及下拉所选引物一键导入「白板 (.md)」卡片画布")
                 .clicked()
             {
                 *on_export_whiteboard = true;
@@ -919,6 +923,27 @@ pub fn draw_canvas_toolbar(
                 canvas.zoom = (canvas.zoom - 0.1).max(0.75);
             }
         });
+    });
+
+    ui.add_space(3.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        if theme::mini_btn(ui, "📄 生成交互式 MD 图谱", dark)
+            .on_hover_text("生成含上下游特征、基因外显子与引物位置的可点击交互式 .md 图谱并打开白板预览")
+            .clicked()
+        {
+            *on_interactive_md = true;
+        }
+        if theme::mini_btn(ui, "🧭 一键置入基因组浏览器", dark)
+            .on_hover_text("将当前设计的引物作为彩色叠加轨道一键置入基因组浏览器")
+            .clicked()
+        {
+            *on_send_browser = true;
+        }
+        ui.checkbox(
+            auto_sync_md,
+            RichText::new("设计后自动同步到白板 MD").size(11.5).color(muted),
+        );
     });
 }
 

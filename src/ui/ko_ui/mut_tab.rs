@@ -356,6 +356,12 @@ pub enum MutAction {
     ExportGraphToWhiteboard {
         item_idx: usize,
     },
+    ExportInteractiveMd {
+        item_idx: usize,
+    },
+    SendToGenomeBrowser {
+        item_idx: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +412,7 @@ pub struct MutTabState {
     // Direct Transcript DNA/Protein Viewer & Manual Primer Pulling state
     pub transcript_preview: Option<TranscriptCdsPreview>,
     pub show_custom_cds_box: bool,
+    pub auto_sync_md: bool,
     pub custom_cds_name: String,
     pub custom_cds_input: String,
     pub tx_page_codon: usize,
@@ -441,6 +448,7 @@ impl Default for MutTabState {
             canvas: CardCanvasState::default(),
             transcript_preview: None,
             show_custom_cds_box: false,
+            auto_sync_md: false,
             custom_cds_name: "Custom_Transcript".to_string(),
             custom_cds_input: String::new(),
             tx_page_codon: 0,
@@ -733,6 +741,8 @@ impl MutTabState {
         };
         let mut auto_layout = false;
         let mut export_wb = false;
+        let mut export_md = false;
+        let mut send_browser = false;
         draw_canvas_toolbar(
             ui,
             &mut self.canvas,
@@ -740,6 +750,9 @@ impl MutTabState {
             dark,
             &mut auto_layout,
             &mut export_wb,
+            &mut export_md,
+            &mut send_browser,
+            &mut self.auto_sync_md,
         );
         if auto_layout {
             mut_default_layout(&mut self.canvas, layout_key);
@@ -749,6 +762,20 @@ impl MutTabState {
                 actions.push(MutAction::ExportGraphToWhiteboard { item_idx });
             } else {
                 self.status = "请先生成点突变引物，再导出连线卡片到白板 (.md)".to_string();
+            }
+        }
+        if export_md {
+            if active_item.is_some() {
+                actions.push(MutAction::ExportInteractiveMd { item_idx });
+            } else {
+                self.status = "请先生成点突变引物，再生成交互式 MD 图谱".to_string();
+            }
+        }
+        if send_browser {
+            if active_item.is_some() {
+                actions.push(MutAction::SendToGenomeBrowser { item_idx });
+            } else {
+                self.status = "请先生成点突变引物，再置入基因组浏览器".to_string();
             }
         }
 

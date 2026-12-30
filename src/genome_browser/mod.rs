@@ -184,6 +184,22 @@ pub struct Ab1Trace {
 }
 
 #[derive(Debug, Clone)]
+pub struct PrimerTrackFeature {
+    pub name: String,
+    pub chrom: String,
+    pub start: usize, // 1-based inclusive
+    pub end: usize,   // 1-based inclusive
+    pub strand: char, // '+', '-'
+    pub seq_full: String,
+    pub seq_core: String,
+    pub tail: Option<String>,
+    pub tm_c: f64,
+    pub gc_pct: f64,
+    pub group: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum TrackData {
     Bed {
         by_chrom: HashMap<String, Vec<BedFeature>>,
@@ -201,6 +217,9 @@ pub enum TrackData {
     Sam {
         by_chrom: HashMap<String, Vec<SamRead>>,
         max_len: HashMap<String, usize>,
+    },
+    Primers {
+        by_chrom: HashMap<String, Vec<PrimerTrackFeature>>,
     },
     Ab1(Ab1Trace),
 }

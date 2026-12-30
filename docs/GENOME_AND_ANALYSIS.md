@@ -19,6 +19,7 @@ Interactive multi-track genome browser, region sequence extractor, and Sanger ch
   - Cursor-anchored scroll-wheel zoom, left-drag pan, `Shift + Click` 2× zoom, locus/gene jump (`chr:start-end` or gene ID), strand toggle (`+`/`−`), and 3-frame translation overlay.
 - **`Shift + Left-Drag` Selection & Right-Click Download**:
   - Highlight any interval across tracks, then right-click to download wrapped `.fasta`, extract with flanks, copy, send to `Primer Design`, or save as a persistent red **ROI** bar.
+- **Interactive Primer Overlay Track**: Receives primer sets pushed in one click from `Knockout (1F-8R)`, `Point Mutation`, or `Primer Design`, rendering clickable directional primer arrows with a live detail strip (coordinates, $T_m$, GC%, and sequence). Both the top toolbar and selection context menu provide **`Insert into Interactive MD`** to send the current view's features and primers into `Whiteboard (.md)`.
 - **Feature & ROI Flank Extractor**:
   - Right-click any gene, BED feature, or ROI bar to extract customizable 5' upstream / 3' downstream flanking sequences with strand-awareness (auto reverse-complement on `−` strand), soft-masking (lowercase flanks / UPPERCASE core), safe chromosome boundary clamping, live preview, clipboard copy, FASTA download, or direct jump to `Primer Design` / `Knockout (1F-8R)`.
 

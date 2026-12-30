@@ -134,6 +134,7 @@ pub struct KoModuleState {
 
     zoom_modal: Option<ZoomModalState>,
     toast: Option<ToastState>,
+    pub pending_auto_md: Option<String>,
 
     tx: mpsc::Sender<BgEvent>,
     rx: mpsc::Receiver<BgEvent>,
@@ -177,6 +178,7 @@ impl KoModuleState {
             genome_modal: GenomeModalState::default(),
             zoom_modal: None,
             toast: None,
+            pending_auto_md: None,
             tx,
             rx,
         }
@@ -270,6 +272,13 @@ impl KoModuleState {
                     let ok_n = cards.iter().filter(|c| !c.failed && !c.miss).count();
                     self.ko_tab.cards = cards;
                     self.meta = meta;
+                    if self.ko_tab.auto_sync_md {
+                        if let Some(DesignOutcome::Ok(r)) = outcomes.iter().find(|o| matches!(o, DesignOutcome::Ok(_))) {
+                            let ds_opt = self.registry.write().ok().and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
+                            let spec = crate::model::primer_map::build_ko_primer_map(r, ds_opt.as_deref());
+                            self.pending_auto_md = Some(spec.to_markdown());
+                        }
+                    }
                     self.last_ko = if ok_n > 0 { Some(outcomes) } else { None };
                     if total == 0 {
                         self.ko_tab.status = "没有可显示的基因".to_string();
@@ -317,6 +326,12 @@ impl KoModuleState {
                     self.mut_tab.busy = false;
                     self.mut_tab.set_tx_list(result.tx_list.clone(), &result.tx);
                     self.mut_tab.last_loaded_gene = result.gene.clone();
+                    if self.mut_tab.auto_sync_md && !result.items.is_empty() {
+                        let ds_opt = self.registry.write().ok().and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
+                        if let Some(spec) = crate::model::primer_map::build_mut_primer_map(&result, 0, ds_opt.as_deref()) {
+                            self.pending_auto_md = Some(spec.to_markdown());
+                        }
+                    }
                     if !result.wt_cds.is_empty() {
                         let is_custom = result.chrom == "CustomCDS";
                         let prev = TranscriptCdsPreview {
@@ -484,6 +499,7 @@ impl KoModuleState {
                     let mut cards = Vec::with_capacity(outcomes.len());
                     for o in &outcomes {
                         let mut c = KoCardState::from_outcome(o.clone());
+                        c.rebuild_map_spec(Some(&ds));
                         if !c.svg.is_empty() {
                             c.svg_rgba = svg_render::render_svg_to_rgba(&c.svg, SVG_PREVIEW_SCALE).ok();
                         }
@@ -2050,6 +2066,12 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                     } => {
                         let thermo = app.ko_state.thermo.clone();
                         let cfg = app.ko_state.cfg.clone();
+                        let ds_opt = app
+                            .ko_state
+                            .registry
+                            .write()
+                            .ok()
+                            .and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
                         let mut updated_outcome = None;
                         let mut toast_msg = None;
                         if let Some(card) = app.ko_state.ko_tab.cards.get_mut(gene_idx) {
@@ -2070,6 +2092,7 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                                         tm_val
                                     ));
                                     card.refresh_from_outcome();
+                                    card.rebuild_map_spec(ds_opt.as_deref());
                                     updated_outcome = Some(card.outcome.clone());
                                 }
                             }
@@ -2094,6 +2117,12 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                     } => {
                         let thermo = app.ko_state.thermo.clone();
                         let cfg = app.ko_state.cfg.clone();
+                        let ds_opt = app
+                            .ko_state
+                            .registry
+                            .write()
+                            .ok()
+                            .and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
                         let mut updated_outcome = None;
                         let mut toast_msg = None;
                         if let Some(card) = app.ko_state.ko_tab.cards.get_mut(gene_idx) {
@@ -2107,6 +2136,7 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                                     r.gene, slot, db_name, tm_val
                                 ));
                                 card.refresh_from_outcome();
+                                card.rebuild_map_spec(ds_opt.as_deref());
                                 updated_outcome = Some(card.outcome.clone());
                             }
                         }
@@ -2252,6 +2282,148 @@ pub fn draw_knockout_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                             });
                         if let Some(r) = res_clone {
                             export_ko_graph_to_whiteboard(app, &r);
+                        }
+                    }
+                    KoAction::ExportInteractiveMd { gene_idx } => {
+                        let pair = app.ko_state.ko_tab.cards.get(gene_idx).and_then(|c| {
+                            let cached = c.map_spec.as_ref().filter(|s| !s.ref_seq.is_empty()).cloned();
+                            match &c.outcome {
+                                DesignOutcome::Ok(r) => Some((r.clone(), cached)),
+                                _ => None,
+                            }
+                        });
+                        if let Some((r, cached)) = pair {
+                            let spec = cached.unwrap_or_else(|| {
+                                let ds_opt = app
+                                    .ko_state
+                                    .registry
+                                    .write()
+                                    .ok()
+                                    .and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
+                                crate::model::primer_map::build_ko_primer_map(&r, ds_opt.as_deref())
+                            });
+                            app.whiteboard.open_interactive_md_doc(spec.to_markdown(), false);
+                            app.active_tab = WorkspaceTab::Whiteboard;
+                            app.ko_state.show_toast(
+                                format!("已生成 {} 的可点击交互式 MD 图谱并打开白板", r.gene),
+                                false,
+                            );
+                        }
+                    }
+                    KoAction::AppendInteractiveMd { gene_idx } => {
+                        let pair = app.ko_state.ko_tab.cards.get(gene_idx).and_then(|c| {
+                            let cached = c.map_spec.as_ref().filter(|s| !s.ref_seq.is_empty()).cloned();
+                            match &c.outcome {
+                                DesignOutcome::Ok(r) => Some((r.clone(), cached)),
+                                _ => None,
+                            }
+                        });
+                        if let Some((r, cached)) = pair {
+                            let spec = cached.unwrap_or_else(|| {
+                                let ds_opt = app
+                                    .ko_state
+                                    .registry
+                                    .write()
+                                    .ok()
+                                    .and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
+                                crate::model::primer_map::build_ko_primer_map(&r, ds_opt.as_deref())
+                            });
+                            app.whiteboard.open_interactive_md_doc(spec.to_markdown(), true);
+                            app.active_tab = WorkspaceTab::Whiteboard;
+                            app.ko_state.show_toast(
+                                format!("已将 {} 的交互式 MD 图谱追加到白板", r.gene),
+                                false,
+                            );
+                        }
+                    }
+                    KoAction::SaveInteractiveMdFile { gene_idx } => {
+                        let pair = app.ko_state.ko_tab.cards.get(gene_idx).and_then(|c| {
+                            let cached = c.map_spec.as_ref().filter(|s| !s.ref_seq.is_empty()).cloned();
+                            match &c.outcome {
+                                DesignOutcome::Ok(r) => Some((r.clone(), cached)),
+                                _ => None,
+                            }
+                        });
+                        if let Some((r, cached)) = pair {
+                            let spec = cached.unwrap_or_else(|| {
+                                let ds_opt = app
+                                    .ko_state
+                                    .registry
+                                    .write()
+                                    .ok()
+                                    .and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
+                                crate::model::primer_map::build_ko_primer_map(&r, ds_opt.as_deref())
+                            });
+                            app.ko_state.save_bytes_dialog(
+                                ctx,
+                                format!("{}_ko_primers.md", r.gene),
+                                "Markdown 文档",
+                                "md",
+                                spec.to_markdown().into_bytes(),
+                            );
+                        }
+                    }
+                    KoAction::SendRawSeqToManager { name, desc, seq } => {
+                        push_seq_to_manager(app, name, desc, seq);
+                    }
+                    KoAction::SendToGenomeBrowser { gene_idx } => {
+                        let res_clone = app
+                            .ko_state
+                            .ko_tab
+                            .cards
+                            .get(gene_idx)
+                            .and_then(|c| match &c.outcome {
+                                DesignOutcome::Ok(r) => Some(r.clone()),
+                                _ => None,
+                            });
+                        if let Some(r) = res_clone {
+                            let prof_ds = app
+                                .ko_state
+                                .registry
+                                .write()
+                                .ok()
+                                .and_then(|mut g| g.active_dataset().ok());
+                            if let Some((prof, ds)) = prof_ds {
+                                app.browser_state
+                                    .ensure_genome_from_ko_dataset(&ds, &prof.name, &r.seqid);
+                            }
+                            let mut min_bp = r.start.max(1) as usize;
+                            let mut max_bp = r.end.max(r.start).max(1) as usize;
+                            let mut pfeats = Vec::new();
+                            for slot in crate::ko::engine::PRIMER_ORDER {
+                                if let Some(p) = r.primers.get(slot) {
+                                    let s = p.g_start.max(1) as usize;
+                                    let e = p.g_end.max(p.g_start).max(1) as usize;
+                                    min_bp = min_bp.min(s);
+                                    max_bp = max_bp.max(e);
+                                    pfeats.push(crate::genome_browser::PrimerTrackFeature {
+                                        name: format!("{}_{}", r.gene, slot),
+                                        chrom: p.chrom.clone(),
+                                        start: s,
+                                        end: e,
+                                        strand: if p.forward { '+' } else { '-' },
+                                        seq_full: p.full_seq().to_string(),
+                                        seq_core: p.seq.clone(),
+                                        tail: p.tail.clone(),
+                                        tm_c: p.tm,
+                                        gc_pct: p.gc,
+                                        group: format!("KO_{}", r.marker),
+                                        note: p.zone.clone(),
+                                    });
+                                }
+                            }
+                            app.browser_state.push_primer_track(
+                                format!("KO: {} ({})", r.gene, r.marker),
+                                r.seqid.clone(),
+                                pfeats,
+                                min_bp.saturating_sub(300).max(1),
+                                max_bp.saturating_add(300),
+                            );
+                            app.active_tab = WorkspaceTab::GenomeBrowser;
+                            app.ko_state.show_toast(
+                                format!("已将 {} 的 8 条敲除引物置入基因组浏览器", r.gene),
+                                false,
+                            );
                         }
                     }
                 }
@@ -2475,6 +2647,135 @@ pub fn draw_mutation_tab(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut e
                             .map(|c| c.result.clone());
                         if let Some(res) = res_clone {
                             export_mut_graph_to_whiteboard(app, &res, item_idx);
+                        }
+                    }
+                    MutAction::ExportInteractiveMd { item_idx } => {
+                        let res_clone = app
+                            .ko_state
+                            .mut_tab
+                            .card
+                            .as_ref()
+                            .map(|c| c.result.clone());
+                        if let Some(res) = res_clone {
+                            let ds_opt = app
+                                .ko_state
+                                .registry
+                                .write()
+                                .ok()
+                                .and_then(|mut g| g.active_dataset().ok().map(|(_, ds)| ds));
+                            if let Some(spec) =
+                                crate::model::primer_map::build_mut_primer_map(&res, item_idx, ds_opt.as_deref())
+                            {
+                                app.whiteboard.open_interactive_md_doc(spec.to_markdown(), false);
+                                app.active_tab = WorkspaceTab::Whiteboard;
+                                app.ko_state.show_toast(
+                                    format!("已生成 {} 点突变交互式 MD 图谱并打开白板", res.gene),
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                    MutAction::SendToGenomeBrowser { item_idx } => {
+                        let res_clone = app
+                            .ko_state
+                            .mut_tab
+                            .card
+                            .as_ref()
+                            .map(|c| c.result.clone());
+                        if let Some(res) = res_clone {
+                            if let Some(item) = res.items.get(item_idx) {
+                                let prof_ds = app
+                                    .ko_state
+                                    .registry
+                                    .write()
+                                    .ok()
+                                    .and_then(|mut g| g.active_dataset().ok());
+                                if let Some((prof, ds)) = prof_ds {
+                                    app.browser_state
+                                        .ensure_genome_from_ko_dataset(&ds, &prof.name, &res.chrom);
+                                }
+                                let mut pfeats = Vec::new();
+                                let mut min_bp = res.start.max(1) as usize;
+                                let mut max_bp = res.end.max(res.start).max(1) as usize;
+                                let f7 = item.f7.as_ref().or(res.f7.as_ref());
+                                let r8 = item.r8.as_ref().or(res.r8.as_ref());
+                                if let Some(p) = f7 {
+                                    min_bp = min_bp.min(p.g_start.max(1) as usize);
+                                    max_bp = max_bp.max(p.g_end.max(1) as usize);
+                                    pfeats.push(crate::genome_browser::PrimerTrackFeature {
+                                        name: p.name.clone(),
+                                        chrom: res.chrom.clone(),
+                                        start: p.g_start.max(1) as usize,
+                                        end: p.g_end.max(p.g_start).max(1) as usize,
+                                        strand: '+',
+                                        seq_full: p.seq.clone(),
+                                        seq_core: p.seq.clone(),
+                                        tail: None,
+                                        tm_c: p.tm,
+                                        gc_pct: crate::model::iupac::gc_percent(&p.seq),
+                                        group: "MUT_Outer".to_string(),
+                                        note: "Outer 7F".to_string(),
+                                    });
+                                }
+                                pfeats.push(crate::genome_browser::PrimerTrackFeature {
+                                    name: item.name_f.clone(),
+                                    chrom: res.chrom.clone(),
+                                    start: item.pair.g_start.max(1) as usize,
+                                    end: item.pair.g_end.max(item.pair.g_start).max(1) as usize,
+                                    strand: '+',
+                                    seq_full: item.pair.seq_f.clone(),
+                                    seq_core: item.pair.seq_f.clone(),
+                                    tail: None,
+                                    tm_c: item.pair.tm_wt_f,
+                                    gc_pct: item.pair.gc,
+                                    group: "MUT".to_string(),
+                                    note: item.mut_tag.clone(),
+                                });
+                                pfeats.push(crate::genome_browser::PrimerTrackFeature {
+                                    name: item.name_r.clone(),
+                                    chrom: res.chrom.clone(),
+                                    start: item.pair.g_start.max(1) as usize,
+                                    end: item.pair.g_end.max(item.pair.g_start).max(1) as usize,
+                                    strand: '-',
+                                    seq_full: item.pair.seq_r.clone(),
+                                    seq_core: item.pair.seq_r.clone(),
+                                    tail: None,
+                                    tm_c: item.pair.tm_wt_r,
+                                    gc_pct: crate::model::iupac::gc_percent(&item.pair.seq_r),
+                                    group: "MUT".to_string(),
+                                    note: item.mut_tag.clone(),
+                                });
+                                if let Some(p) = r8 {
+                                    min_bp = min_bp.min(p.g_start.max(1) as usize);
+                                    max_bp = max_bp.max(p.g_end.max(1) as usize);
+                                    pfeats.push(crate::genome_browser::PrimerTrackFeature {
+                                        name: p.name.clone(),
+                                        chrom: res.chrom.clone(),
+                                        start: p.g_start.max(1) as usize,
+                                        end: p.g_end.max(p.g_start).max(1) as usize,
+                                        strand: '-',
+                                        seq_full: p.seq.clone(),
+                                        seq_core: p.seq.clone(),
+                                        tail: None,
+                                        tm_c: p.tm,
+                                        gc_pct: crate::model::iupac::gc_percent(&p.seq),
+                                        group: "MUT_Outer".to_string(),
+                                        note: "Outer 8R".to_string(),
+                                    });
+                                }
+                                app.browser_state.push_primer_track(
+                                    format!("MUT: {} {}", res.gene, item.mut_tag),
+                                    res.chrom.clone(),
+                                    pfeats,
+                                    min_bp.saturating_sub(250).max(1),
+                                    max_bp.saturating_add(250),
+                                );
+                                app.active_tab = WorkspaceTab::GenomeBrowser;
+                                app.ko_state.show_toast(
+                                    format!("已将 {} {} 点突变引物置入基因组浏览器", res.gene, item.mut_tag),
+                                    false,
+                                );
+                            }
                         }
                     }
                 }

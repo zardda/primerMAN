@@ -56,6 +56,27 @@ enum DragMode {
     ConnectFrom { from_id: String },
 }
 
+#[derive(Debug, Clone)]
+pub struct PrimerMapUiState {
+    pub zoom: f32,
+    pub pan_frac: f32,
+    pub selected_primer: Option<usize>,
+    pub selected_feature: Option<usize>,
+    pub selected_amplicon: Option<usize>,
+}
+
+impl Default for PrimerMapUiState {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan_frac: 0.0,
+            selected_primer: None,
+            selected_feature: None,
+            selected_amplicon: None,
+        }
+    }
+}
+
 pub struct WhiteboardState {
     // Mode & Freeform Markdown Document state
     pub view_mode: WhiteboardViewMode,
@@ -88,6 +109,7 @@ pub struct WhiteboardState {
     pub seq_search_rc: bool,
     pub seq_search_dim_nonmatches: bool,
     // Remember last non-empty text selection inside the inspector so button clicks keep the selection
+    pub primer_map_ui: std::collections::HashMap<usize, PrimerMapUiState>,
     last_sel_card_id: Option<String>,
     last_sel_field: ActiveTextField,
     last_sel_range: Option<(usize, usize)>,
@@ -125,6 +147,7 @@ impl Default for WhiteboardState {
             seq_search_max_mm: 0,
             seq_search_rc: true,
             seq_search_dim_nonmatches: false,
+            primer_map_ui: std::collections::HashMap::new(),
             last_sel_card_id: None,
             last_sel_field: ActiveTextField::Sequence,
             last_sel_range: None,
@@ -134,6 +157,47 @@ impl Default for WhiteboardState {
 }
 
 impl WhiteboardState {
+    pub fn open_interactive_md_doc(&mut self, md_text: String, append: bool) {
+        if append && !self.freeform_md.trim().is_empty() {
+            self.freeform_md.push_str("\n\n---\n\n");
+            self.freeform_md.push_str(&md_text);
+        } else {
+            self.freeform_md = md_text;
+            self.primer_map_ui.clear();
+        }
+        self.view_mode = WhiteboardViewMode::Document;
+        self.doc_layout = DocPaneLayout::Split;
+        self.freeform_dirty = true;
+    }
+
+    pub fn clear_document(&mut self) {
+        self.freeform_md.clear();
+        self.freeform_path = None;
+        self.freeform_dirty = true;
+        self.freeform_sel_range = None;
+        self.pending_note_text.clear();
+        self.active_annotation_index = None;
+        self.primer_map_ui.clear();
+    }
+
+    pub fn clear_canvas(&mut self) {
+        self.doc.cards.clear();
+        self.doc.edges.clear();
+        self.doc.pan = [0.0, 0.0];
+        self.doc.zoom = 1.0;
+        self.doc.dirty = true;
+        self.selected_card_id = None;
+        self.connect_mode = false;
+        self.connect_source_id = None;
+        self.last_sel_card_id = None;
+        self.last_sel_range = None;
+        self.drag_mode = DragMode::None;
+        self.seq_search_query.clear();
+        if self.show_raw_md_window {
+            self.raw_md_buffer = self.doc.to_markdown();
+        }
+    }
+
     pub fn open_md_dialog(&mut self) -> Option<Result<String, String>> {
         let path = rfd::FileDialog::new()
             .add_filter("Markdown (*.md)", &["md", "markdown"])
@@ -464,6 +528,33 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
                         false,
                     ));
                 }
+
+                ui.separator();
+
+                let clear_col = if dark {
+                    egui::Color32::from_rgb(248, 113, 113)
+                } else {
+                    egui::Color32::from_rgb(220, 38, 38)
+                };
+                if ui
+                    .button(
+                        egui::RichText::new(tr(zh, "🗑 Clear Doc", "🗑 一键清空文档"))
+                            .color(clear_col)
+                            .strong(),
+                    )
+                    .on_hover_text(tr(
+                        zh,
+                        "Clear all content in the Markdown document editor",
+                        "一键清空自由 Markdown 文档中的全部内容",
+                    ))
+                    .clicked()
+                {
+                    app.whiteboard.clear_document();
+                    actions.push(WhiteboardAction::Status(
+                        tr(zh, "Cleared Markdown document", "已清空 Markdown 文档").to_string(),
+                        false,
+                    ));
+                }
             }
             WhiteboardViewMode::Canvas => {
                 if ui
@@ -581,6 +672,38 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
                     &mut app.whiteboard.show_inspector,
                     tr(zh, "Inspector", "属性/快捷操作面板"),
                 );
+
+                ui.separator();
+
+                let clear_col = if dark {
+                    egui::Color32::from_rgb(248, 113, 113)
+                } else {
+                    egui::Color32::from_rgb(220, 38, 38)
+                };
+                if ui
+                    .button(
+                        egui::RichText::new(tr(zh, "🗑 Clear Board", "🗑 一键清空画布"))
+                            .color(clear_col)
+                            .strong(),
+                    )
+                    .on_hover_text(tr(
+                        zh,
+                        "Clear all cards and connections from the canvas",
+                        "一键清空画布上的所有卡片与连线",
+                    ))
+                    .clicked()
+                {
+                    app.whiteboard.clear_canvas();
+                    actions.push(WhiteboardAction::Status(
+                        tr(
+                            zh,
+                            "Cleared all cards and connections",
+                            "已清空画布上的所有卡片与连线",
+                        )
+                        .to_string(),
+                        false,
+                    ));
+                }
             }
         }
     });
@@ -3125,6 +3248,10 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 enum DocEditOp {
     InsertRcByQuery { seq: String, include_comp: bool },
     RemoveAnnotation(usize),
+    UpdatePrimerMapUi {
+        block_index: usize,
+        state: PrimerMapUiState,
+    },
 }
 
 fn highlight_palette(
@@ -3815,6 +3942,9 @@ fn draw_freeform_document_mode(
                     Err(e) => actions.push(WhiteboardAction::Status(e, true)),
                 }
             }
+            DocEditOp::UpdatePrimerMapUi { block_index, state } => {
+                wb.primer_map_ui.insert(block_index, state);
+            }
             DocEditOp::RemoveAnnotation(idx) => {
                 let updated = remove_annotation_by_index(&wb.freeform_md, idx);
                 if updated != wb.freeform_md {
@@ -4345,7 +4475,37 @@ fn draw_freeform_preview(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for block in &blocks {
-                                match block {
+                                draw_md_block(
+                                    ui,
+                                    block,
+                                    wb,
+                                    prefs,
+                                    dark,
+                                    zh,
+                                    actions,
+                                    deferred_edits,
+                                    0,
+                                );
+                            }
+                        });
+                });
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_md_block(
+    ui: &mut egui::Ui,
+    block: &MdBlock,
+    wb: &WhiteboardState,
+    prefs: &crate::model::preferences::Preferences,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+    deferred_edits: &mut Vec<DocEditOp>,
+    salt_depth: usize,
+) {
+    match block {
                                     MdBlock::Heading { level, spans } => {
                                         let sz = match level {
                                             1 => 21.0,
@@ -4516,17 +4676,111 @@ fn draw_freeform_preview(
                                         }
                                         ui.add_space(4.0);
                                     }
+                                    MdBlock::PrimerMap { block_index, spec } => {
+                                        let map_ui = wb
+                                            .primer_map_ui
+                                            .get(block_index)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        draw_primer_map_card(
+                                            ui,
+                                            *block_index,
+                                            spec,
+                                            map_ui,
+                                            dark,
+                                            zh,
+                                            actions,
+                                            deferred_edits,
+                                        );
+                                        ui.add_space(6.0);
+                                    }
+                                    MdBlock::Details {
+                                        id_index,
+                                        summary,
+                                        default_open,
+                                        body_blocks,
+                                    } => {
+                                        let det_bg = if dark {
+                                            egui::Color32::from_rgb(28, 34, 46)
+                                        } else {
+                                            egui::Color32::from_rgb(245, 248, 252)
+                                        };
+                                        let det_border = if dark {
+                                            egui::Color32::from_rgb(56, 68, 90)
+                                        } else {
+                                            egui::Color32::from_rgb(208, 218, 232)
+                                        };
+                                        egui::Frame::new()
+                                            .fill(det_bg)
+                                            .stroke(egui::Stroke::new(1.0_f32, det_border))
+                                            .corner_radius(egui::CornerRadius::same(6))
+                                            .inner_margin(egui::Margin::symmetric(8, 5))
+                                            .show(ui, |ui| {
+                                                egui::CollapsingHeader::new(
+                                                    egui::RichText::new(summary)
+                                                        .size(12.5)
+                                                        .strong(),
+                                                )
+                                                .id_salt(("wb_md_details", salt_depth, *id_index))
+                                                .default_open(*default_open)
+                                                .show(ui, |ui| {
+                                                    for child in body_blocks {
+                                                        draw_md_block(
+                                                            ui,
+                                                            child,
+                                                            wb,
+                                                            prefs,
+                                                            dark,
+                                                            zh,
+                                                            actions,
+                                                            deferred_edits,
+                                                            salt_depth + 1,
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        ui.add_space(4.0);
+                                    }
+                                    MdBlock::Table {
+                                        id_index,
+                                        headers,
+                                        rows,
+                                    } => {
+                                        egui::ScrollArea::horizontal()
+                                            .id_salt(("wb_md_tbl_scroll", salt_depth, *id_index))
+                                            .show(ui, |ui| {
+                                                egui::Grid::new(("wb_md_tbl", salt_depth, *id_index))
+                                                    .striped(true)
+                                                    .spacing([12.0, 4.0])
+                                                    .show(ui, |ui| {
+                                                        for h in headers {
+                                                            ui.label(
+                                                                egui::RichText::new(h)
+                                                                    .size(11.8)
+                                                                    .strong(),
+                                                            );
+                                                        }
+                                                        ui.end_row();
+                                                        for row in rows {
+                                                            for cell in row {
+                                                                ui.label(
+                                                                    egui::RichText::new(cell)
+                                                                        .size(11.5)
+                                                                        .monospace(),
+                                                                );
+                                                            }
+                                                            ui.end_row();
+                                                        }
+                                                    });
+                                            });
+                                        ui.add_space(5.0);
+                                    }
                                     MdBlock::HorizontalRule => {
                                         ui.add_space(3.0);
                                         ui.separator();
                                         ui.add_space(3.0);
                                     }
                                 }
-                            }
-                        });
-                });
-        },
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4870,7 +5124,723 @@ fn draw_plain_code_card(ui: &mut egui::Ui, lang: &str, content: &str, dark: bool
         });
 }
 
+pub enum PrimerMapEmbedAction {
+    CopyText(String, String),
+    SendToZukerFold {
+        name: String,
+        seq: String,
+    },
+    SendToSeqManager {
+        name: String,
+        desc: String,
+        seq: String,
+    },
+}
+
+pub fn render_primer_map_interactive(
+    ui: &mut egui::Ui,
+    id_salt: usize,
+    spec: &crate::model::primer_map::PrimerMapSpec,
+    map_ui: &mut PrimerMapUiState,
+    dark: bool,
+    zh: bool,
+    out: &mut Vec<PrimerMapEmbedAction>,
+) {
+    let card_bg = if dark {
+        egui::Color32::from_rgb(20, 26, 36)
+    } else {
+        egui::Color32::from_rgb(248, 250, 253)
+    };
+    let card_border = if dark {
+        egui::Color32::from_rgb(56, 72, 96)
+    } else {
+        egui::Color32::from_rgb(203, 213, 225)
+    };
+    let canvas_bg = if dark {
+        egui::Color32::from_rgb(14, 18, 26)
+    } else {
+        egui::Color32::WHITE
+    };
+
+    egui::Frame::new()
+        .fill(card_bg)
+        .stroke(egui::Stroke::new(1.0_f32, card_border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            // Header row
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("🗺 {}", spec.title))
+                        .strong()
+                        .size(13.0),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}:{}..{} ({} bp)",
+                        spec.chrom,
+                        spec.start_1,
+                        spec.end_1,
+                        spec.span_bp()
+                    ))
+                    .monospace()
+                    .small()
+                    .color(if dark {
+                        egui::Color32::from_rgb(147, 197, 253)
+                    } else {
+                        egui::Color32::from_rgb(29, 78, 216)
+                    }),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(tr(zh, "Reset", "重置")).clicked() {
+                        map_ui.zoom = 1.0;
+                        map_ui.pan_frac = 0.0;
+                    }
+                    if ui.small_button("+").clicked() {
+                        map_ui.zoom = (map_ui.zoom * 1.35).clamp(1.0, 16.0);
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}%", map_ui.zoom * 100.0))
+                            .small()
+                            .monospace(),
+                    );
+                    if ui.small_button("−").clicked() {
+                        map_ui.zoom = (map_ui.zoom / 1.35).clamp(1.0, 16.0);
+                        let max_pan = (1.0 - 1.0 / map_ui.zoom).max(0.0);
+                        map_ui.pan_frac = map_ui.pan_frac.clamp(0.0, max_pan);
+                    }
+                });
+            });
+
+            // Quick clickable primer chips
+            if !spec.primers.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(tr(zh, "Primers:", "点击查看引物:"))
+                            .small()
+                            .color(egui::Color32::GRAY),
+                    );
+                    for (pi, p) in spec.primers.iter().enumerate() {
+                        let sel = map_ui.selected_primer == Some(pi);
+                        let short = p.name.rsplit('_').next().unwrap_or(&p.name);
+                        let lbl = format!("{} ({})", short, p.strand);
+                        if ui
+                            .selectable_label(sel, egui::RichText::new(lbl).small().monospace())
+                            .on_hover_text(format!(
+                                "{} | {}..{} | Tm {:.1}°C | GC {:.1}%",
+                                p.name, p.start_1, p.end_1, p.tm_c, p.gc_pct
+                            ))
+                            .clicked()
+                        {
+                            map_ui.selected_primer = if sel { None } else { Some(pi) };
+                            map_ui.selected_feature = None;
+                            map_ui.selected_amplicon = None;
+                        }
+                    }
+                });
+            }
+
+            // Interactive vector map canvas
+            let canvas_h = 205.0_f32;
+            let canvas_w = ui.available_width().max(260.0);
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(canvas_w, canvas_h),
+                egui::Sense::click_and_drag(),
+            );
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, egui::CornerRadius::same(6), canvas_bg);
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(1.0_f32, card_border),
+                egui::StrokeKind::Inside,
+            );
+
+            // Zoom & pan
+            if response.hovered() {
+                let scroll = ui.input(|i| i.raw_scroll_delta.y);
+                if scroll.abs() > 0.1 {
+                    let factor = if scroll > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                    map_ui.zoom = (map_ui.zoom * factor).clamp(1.0, 16.0);
+                }
+            }
+            if response.dragged() && map_ui.zoom > 1.01 {
+                let span_frac = 1.0 / map_ui.zoom;
+                map_ui.pan_frac = (map_ui.pan_frac - response.drag_delta().x / rect.width() * span_frac)
+                    .clamp(0.0, (1.0 - span_frac).max(0.0));
+            }
+            let vis_frac = (1.0 / map_ui.zoom.max(1.0)).clamp(0.04, 1.0);
+            let max_pan = (1.0 - vis_frac).max(0.0);
+            map_ui.pan_frac = map_ui.pan_frac.clamp(0.0, max_pan);
+
+            let pad_x = 18.0_f32;
+            let plot_x0 = rect.left() + pad_x;
+            let plot_w = (rect.width() - pad_x * 2.0).max(80.0);
+            let total_span = spec.span_bp() as f64;
+            let vis_start_bp = spec.start_1 as f64 + map_ui.pan_frac as f64 * total_span;
+            let vis_span_bp = (vis_frac as f64 * total_span).max(10.0);
+            let bp_to_x = |bp: usize| -> f32 {
+                plot_x0 + (((bp as f64 - vis_start_bp) / vis_span_bp) as f32) * plot_w
+            };
+
+            let ruler_y = rect.top() + 24.0;
+            let feat_y = rect.top() + 58.0;
+            let primer_y0 = rect.top() + 104.0;
+            let primer_y1 = rect.top() + 132.0;
+            let amp_y0 = rect.top() + 162.0;
+
+            let ruler_col = if dark {
+                egui::Color32::from_rgb(120, 134, 156)
+            } else {
+                egui::Color32::from_rgb(100, 116, 139)
+            };
+            painter.line_segment(
+                [egui::pos2(plot_x0, ruler_y), egui::pos2(plot_x0 + plot_w, ruler_y)],
+                egui::Stroke::new(1.0_f32, ruler_col),
+            );
+            let n_ticks = 5usize;
+            for ti in 0..=n_ticks {
+                let frac = ti as f64 / n_ticks as f64;
+                let bp = (vis_start_bp + frac * vis_span_bp).round() as usize;
+                let tx = plot_x0 + (frac as f32) * plot_w;
+                painter.line_segment(
+                    [egui::pos2(tx, ruler_y - 4.0), egui::pos2(tx, ruler_y + 3.0)],
+                    egui::Stroke::new(1.0_f32, ruler_col),
+                );
+                let align = if ti == 0 {
+                    egui::Align2::LEFT_BOTTOM
+                } else if ti == n_ticks {
+                    egui::Align2::RIGHT_BOTTOM
+                } else {
+                    egui::Align2::CENTER_BOTTOM
+                };
+                painter.text(
+                    egui::pos2(tx, ruler_y - 5.0),
+                    align,
+                    format!("{bp}"),
+                    egui::FontId::monospace(10.0),
+                    ruler_col,
+                );
+            }
+
+            // Track baseline
+            painter.line_segment(
+                [egui::pos2(plot_x0, feat_y + 10.0), egui::pos2(plot_x0 + plot_w, feat_y + 10.0)],
+                egui::Stroke::new(2.0_f32, if dark { egui::Color32::from_rgb(71, 85, 105) } else { egui::Color32::from_rgb(203, 213, 225) }),
+            );
+
+            let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+            let clicked_pos = if response.clicked() {
+                response.interact_pointer_pos()
+            } else {
+                None
+            };
+            let mut hover_tip: Option<String> = None;
+
+            // Features track
+            for (fi, f) in spec.features.iter().enumerate() {
+                let x0 = bp_to_x(f.start_1).max(plot_x0);
+                let x1 = bp_to_x(f.end_1).min(plot_x0 + plot_w).max(x0 + 4.0);
+                if x1 < plot_x0 || x0 > plot_x0 + plot_w {
+                    continue;
+                }
+                let (fh, fy_off, default_col) = match f.kind.as_str() {
+                    "exon" => (18.0, 1.0, egui::Color32::from_rgb(5, 150, 105)),
+                    "gene" => (12.0, 4.0, egui::Color32::from_rgb(22, 163, 74)),
+                    "flank_up" => (8.0, 22.0, egui::Color32::from_rgb(2, 132, 199)),
+                    "flank_down" => (8.0, 22.0, egui::Color32::from_rgb(13, 148, 136)),
+                    "neighbor" => (14.0, -16.0, egui::Color32::from_rgb(217, 119, 6)),
+                    "mutation" => (22.0, -2.0, egui::Color32::from_rgb(220, 38, 38)),
+                    _ => (16.0, 2.0, egui::Color32::from_rgb(79, 70, 229)),
+                };
+                let frect = egui::Rect::from_min_max(
+                    egui::pos2(x0, feat_y + fy_off),
+                    egui::pos2(x1, feat_y + fy_off + fh),
+                );
+                let sel = map_ui.selected_feature == Some(fi);
+                painter.rect_filled(frect, egui::CornerRadius::same(3), default_col);
+                if sel {
+                    painter.rect_stroke(
+                        frect.expand(1.5),
+                        egui::CornerRadius::same(4),
+                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if frect.width() >= 38.0 {
+                    painter.text(
+                        frect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &f.name,
+                        egui::FontId::proportional(9.5),
+                        egui::Color32::WHITE,
+                    );
+                }
+                if let Some(pp) = pointer_pos {
+                    if frect.contains(pp) {
+                        hover_tip = Some(format!(
+                            "{} [{}]\n{}..{} ({} bp, {})\n{}",
+                            f.name,
+                            f.kind,
+                            f.start_1,
+                            f.end_1,
+                            f.end_1.saturating_sub(f.start_1) + 1,
+                            f.strand,
+                            f.note
+                        ));
+                    }
+                }
+                if let Some(cp) = clicked_pos {
+                    if frect.contains(cp) {
+                        map_ui.selected_feature = Some(fi);
+                        map_ui.selected_primer = None;
+                        map_ui.selected_amplicon = None;
+                    }
+                }
+            }
+
+            // Primers track (staggered 2 lanes)
+            for (pi, p) in spec.primers.iter().enumerate() {
+                let x0 = bp_to_x(p.start_1).max(plot_x0);
+                let x1 = bp_to_x(p.end_1).min(plot_x0 + plot_w);
+                let (lx, rx) = if x1 - x0 < 18.0 {
+                    let mid = (x0 + x1) * 0.5;
+                    ((mid - 9.0).max(plot_x0), (mid + 9.0).min(plot_x0 + plot_w))
+                } else {
+                    (x0, x1)
+                };
+                if rx < plot_x0 || lx > plot_x0 + plot_w {
+                    continue;
+                }
+                let py = if pi % 2 == 0 { primer_y0 } else { primer_y1 };
+                let col = if p.strand == '+' {
+                    egui::Color32::from_rgb(37, 99, 235)
+                } else {
+                    egui::Color32::from_rgb(234, 88, 12)
+                };
+                let prect = egui::Rect::from_min_max(
+                    egui::pos2(lx, py - 7.0),
+                    egui::pos2(rx, py + 7.0),
+                );
+                let sel = map_ui.selected_primer == Some(pi);
+                let tip_y = py;
+                let (head_pts, body_rect) = if p.strand == '+' {
+                    (
+                        vec![
+                            egui::pos2(rx, tip_y),
+                            egui::pos2((rx - 7.0).max(lx), py - 6.0),
+                            egui::pos2((rx - 7.0).max(lx), py + 6.0),
+                        ],
+                        egui::Rect::from_min_max(
+                            egui::pos2(lx, py - 3.5),
+                            egui::pos2((rx - 6.0).max(lx + 2.0), py + 3.5),
+                        ),
+                    )
+                } else {
+                    (
+                        vec![
+                            egui::pos2(lx, tip_y),
+                            egui::pos2((lx + 7.0).min(rx), py - 6.0),
+                            egui::pos2((lx + 7.0).min(rx), py + 6.0),
+                        ],
+                        egui::Rect::from_min_max(
+                            egui::pos2((lx + 6.0).min(rx - 2.0), py - 3.5),
+                            egui::pos2(rx, py + 3.5),
+                        ),
+                    )
+                };
+                painter.rect_filled(body_rect, egui::CornerRadius::same(2), col);
+                painter.add(egui::Shape::convex_polygon(head_pts, col, egui::Stroke::NONE));
+                if p.tail.is_some() {
+                    let tail_rect = if p.strand == '+' {
+                        egui::Rect::from_min_max(
+                            egui::pos2((lx - 8.0).max(plot_x0), py - 3.0),
+                            egui::pos2(lx, py + 3.0),
+                        )
+                    } else {
+                        egui::Rect::from_min_max(
+                            egui::pos2(rx, py - 3.0),
+                            egui::pos2((rx + 8.0).min(plot_x0 + plot_w), py + 3.0),
+                        )
+                    };
+                    painter.rect_filled(
+                        tail_rect,
+                        egui::CornerRadius::same(2),
+                        egui::Color32::from_rgb(147, 51, 234),
+                    );
+                }
+                if sel {
+                    painter.rect_stroke(
+                        prect.expand(2.0),
+                        egui::CornerRadius::same(4),
+                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(250, 204, 21)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                let short = p.name.rsplit('_').next().unwrap_or(&p.name);
+                painter.text(
+                    egui::pos2((lx + rx) * 0.5, py - 10.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    short,
+                    egui::FontId::monospace(9.5),
+                    if dark { egui::Color32::from_rgb(226, 232, 240) } else { egui::Color32::from_rgb(30, 41, 59) },
+                );
+
+                let hit_rect = prect.expand2(egui::vec2(4.0, 5.0));
+                if let Some(pp) = pointer_pos {
+                    if hit_rect.contains(pp) {
+                        hover_tip = Some(format!(
+                            "{} ({})\n{}..{} | {} nt | Tm {:.1}°C | GC {:.1}%{}",
+                            p.name,
+                            p.strand,
+                            p.start_1,
+                            p.end_1,
+                            p.seq_full.len(),
+                            p.tm_c,
+                            p.gc_pct,
+                            if p.tail.is_some() { "\n(includes 5' tail)" } else { "" }
+                        ));
+                    }
+                }
+                if let Some(cp) = clicked_pos {
+                    if hit_rect.contains(cp) {
+                        map_ui.selected_primer = Some(pi);
+                        map_ui.selected_feature = None;
+                        map_ui.selected_amplicon = None;
+                    }
+                }
+            }
+
+            // Amplicons track
+            for (ai, amp) in spec.amplicons.iter().take(4).enumerate() {
+                let x0 = bp_to_x(amp.start_1).max(plot_x0);
+                let x1 = bp_to_x(amp.end_1).min(plot_x0 + plot_w);
+                if x1 - x0 < 6.0 {
+                    continue;
+                }
+                let ay = amp_y0 + (ai as f32) * 11.0;
+                if ay > rect.bottom() - 4.0 {
+                    break;
+                }
+                let sel = map_ui.selected_amplicon == Some(ai);
+                let acol = if sel {
+                    egui::Color32::from_rgb(14, 165, 233)
+                } else if dark {
+                    egui::Color32::from_rgb(100, 116, 139)
+                } else {
+                    egui::Color32::from_rgb(71, 85, 105)
+                };
+                painter.line_segment(
+                    [egui::pos2(x0, ay), egui::pos2(x1, ay)],
+                    egui::Stroke::new(if sel { 2.4_f32 } else { 1.4_f32 }, acol),
+                );
+                painter.line_segment(
+                    [egui::pos2(x0, ay - 3.0), egui::pos2(x0, ay + 3.0)],
+                    egui::Stroke::new(1.4_f32, acol),
+                );
+                painter.line_segment(
+                    [egui::pos2(x1, ay - 3.0), egui::pos2(x1, ay + 3.0)],
+                    egui::Stroke::new(1.4_f32, acol),
+                );
+                painter.text(
+                    egui::pos2((x0 + x1) * 0.5, ay - 2.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{} · {} bp", amp.label, amp.length_bp),
+                    egui::FontId::proportional(9.0),
+                    acol,
+                );
+                let arect = egui::Rect::from_min_max(
+                    egui::pos2(x0, ay - 6.0),
+                    egui::pos2(x1, ay + 5.0),
+                );
+                if let Some(cp) = clicked_pos {
+                    if arect.contains(cp) {
+                        map_ui.selected_amplicon = Some(ai);
+                        map_ui.selected_primer = None;
+                        map_ui.selected_feature = None;
+                    }
+                }
+            }
+
+            if let Some(tip) = hover_tip {
+                egui::show_tooltip_at_pointer(
+                    ui.ctx(),
+                    ui.layer_id(),
+                    egui::Id::new(("pmap_tip", id_salt)),
+                    |ui| {
+                        ui.label(egui::RichText::new(tip).small().monospace());
+                    },
+                );
+            }
+
+            // Expanded sequence detail panel right inside the interactive map card
+            if let Some(pi) = map_ui.selected_primer {
+                if let Some(p) = spec.primers.get(pi) {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(canvas_bg)
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(59, 130, 246)))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(&p.name).strong().size(12.5));
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} | {}..{} | {} nt | Tm {:.1}°C | GC {:.1}% | HP {:.2} / HD {:.2}",
+                                        p.strand, p.start_1, p.end_1, p.seq_full.len(), p.tm_c, p.gc_pct, p.hp_dg, p.hd_dg
+                                    ))
+                                    .small()
+                                    .monospace(),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("✕").clicked() {
+                                        map_ui.selected_primer = None;
+                                    }
+                                });
+                            });
+                            if !p.note.is_empty() {
+                                ui.label(egui::RichText::new(&p.note).small().color(egui::Color32::GRAY));
+                            }
+                            // Colored 5'->3' sequence with distinct purple tail highlight
+                            let tail_len = p.tail.as_ref().map(|t| t.len()).unwrap_or(0);
+                            let mut job = egui::text::LayoutJob::default();
+                            for (idx, ch) in p.seq_full.chars().enumerate() {
+                                let col = if idx < tail_len {
+                                    if dark { egui::Color32::from_rgb(216, 180, 254) } else { egui::Color32::from_rgb(126, 34, 206) }
+                                } else {
+                                    crate::ui::base_color(ch, dark)
+                                };
+                                job.append(
+                                    &ch.to_string(),
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::monospace(12.5),
+                                        color: col,
+                                        background: if idx < tail_len {
+                                            if dark { egui::Color32::from_rgb(59, 30, 88) } else { egui::Color32::from_rgb(243, 232, 255) }
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        },
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            ui.label(job);
+                            if tail_len > 0 {
+                                ui.label(
+                                    egui::RichText::new(tr(
+                                        zh,
+                                        "Purple highlight = 5' adapter/overlap tail",
+                                        "紫色底色 = 5' 接头 / 同源臂尾",
+                                    ))
+                                    .small()
+                                    .color(egui::Color32::from_rgb(147, 51, 234)),
+                                );
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button(tr(zh, "📋 Copy Full", "📋 复制完整序列")).clicked() {
+                                    out.push(PrimerMapEmbedAction::CopyText(
+                                        p.seq_full.clone(),
+                                        format!("Copied {}", p.name),
+                                    ));
+                                }
+                                if tail_len > 0 && ui.small_button(tr(zh, "📋 Copy Core", "📋 复制特异区")).clicked() {
+                                    out.push(PrimerMapEmbedAction::CopyText(
+                                        p.seq_core.clone(),
+                                        format!("Copied {} core", p.name),
+                                    ));
+                                }
+                                if ui.small_button(tr(zh, "📋 Copy RC", "📋 复制反向互补")).clicked() {
+                                    let rc = crate::model::iupac::reverse_complement(&p.seq_full);
+                                    out.push(PrimerMapEmbedAction::CopyText(
+                                        rc,
+                                        format!("Copied RC({})", p.name),
+                                    ));
+                                }
+                                if ui.small_button(tr(zh, "🧪 → 2D Fold", "🧪 2D 折叠复核")).clicked() {
+                                    out.push(PrimerMapEmbedAction::SendToZukerFold {
+                                        name: p.name.clone(),
+                                        seq: p.seq_full.clone(),
+                                    });
+                                }
+                                if ui.small_button(tr(zh, "🧬 → Seq Manager", "🧬 送入序列管理")).clicked() {
+                                    out.push(PrimerMapEmbedAction::SendToSeqManager {
+                                        name: p.name.clone(),
+                                        desc: format!("From interactive MD map ({}..{})", p.start_1, p.end_1),
+                                        seq: p.seq_full.clone(),
+                                    });
+                                }
+                            });
+                        });
+                }
+            } else if let Some((title, s1, e1, note)) = map_ui
+                .selected_feature
+                .and_then(|fi| spec.features.get(fi))
+                .map(|f| (format!("{} [{}]", f.name, f.kind), f.start_1, f.end_1, f.note.clone()))
+                .or_else(|| {
+                    map_ui
+                        .selected_amplicon
+                        .and_then(|ai| spec.amplicons.get(ai))
+                        .map(|a| (format!("{} ({} bp)", a.label, a.length_bp), a.start_1, a.end_1, a.note.clone()))
+                })
+            {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(canvas_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(16, 185, 129)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(&title).strong().size(12.5));
+                            ui.label(
+                                egui::RichText::new(format!("{}..{} ({} bp)", s1, e1, e1.saturating_sub(s1) + 1))
+                                    .small()
+                                    .monospace(),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("✕").clicked() {
+                                    map_ui.selected_feature = None;
+                                    map_ui.selected_amplicon = None;
+                                }
+                            });
+                        });
+                        if !note.is_empty() {
+                            ui.label(egui::RichText::new(&note).small().color(egui::Color32::GRAY));
+                        }
+                        if let Some(sub) = spec.slice_ref_1based(s1, e1) {
+                            let shown_len = sub.len().min(2400);
+                            let mut job = egui::text::LayoutJob::default();
+                            for (i, ch) in sub[..shown_len].chars().enumerate() {
+                                if i > 0 && i % 60 == 0 {
+                                    job.append("\n", 0.0, egui::TextFormat::default());
+                                }
+                                let abs_bp = s1 + i;
+                                let hit_primer = spec
+                                    .primers
+                                    .iter()
+                                    .any(|pr| abs_bp >= pr.start_1 && abs_bp <= pr.end_1);
+                                job.append(
+                                    &ch.to_string(),
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::monospace(11.5),
+                                        color: crate::ui::base_color(ch, dark),
+                                        background: if hit_primer {
+                                            if dark { egui::Color32::from_rgb(92, 68, 16) } else { egui::Color32::from_rgb(254, 240, 138) }
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        },
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt(("pmap_seq_scroll", id_salt))
+                                .max_height(130.0)
+                                .show(ui, |ui| {
+                                    ui.label(job);
+                                });
+                            if sub.len() > shown_len {
+                                ui.label(
+                                    egui::RichText::new(format!("... (+{} bp truncated in preview)", sub.len() - shown_len))
+                                        .small()
+                                        .color(egui::Color32::GRAY),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    zh,
+                                    "Yellow highlight = primer binding site(s) overlapping this region",
+                                    "黄色底色 = 落在该区间内的引物结合位点",
+                                ))
+                                .small()
+                                .color(egui::Color32::from_rgb(180, 120, 10)),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button(tr(zh, "📋 Copy Seq", "📋 复制序列")).clicked() {
+                                    out.push(PrimerMapEmbedAction::CopyText(
+                                        sub.clone(),
+                                        format!("Copied {} ({} bp)", title, sub.len()),
+                                    ));
+                                }
+                                if ui.small_button(tr(zh, "📋 Copy RC", "📋 复制反向互补")).clicked() {
+                                    let rc = crate::model::iupac::reverse_complement(&sub);
+                                    out.push(PrimerMapEmbedAction::CopyText(
+                                        rc,
+                                        format!("Copied RC({})", title),
+                                    ));
+                                }
+                                if ui.small_button(tr(zh, "🧬 → Seq Manager", "🧬 送入序列管理")).clicked() {
+                                    out.push(PrimerMapEmbedAction::SendToSeqManager {
+                                        name: title.clone(),
+                                        desc: format!("From interactive MD map {}..{}", s1, e1),
+                                        seq: sub,
+                                    });
+                                }
+                            });
+                        } else {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    zh,
+                                    "No embedded reference sequence for this feature.",
+                                    "该图谱块未内嵌此区间的参考序列。",
+                                ))
+                                .small()
+                                .color(egui::Color32::GRAY),
+                            );
+                        }
+                    });
+            }
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
+fn draw_primer_map_card(
+    ui: &mut egui::Ui,
+    block_index: usize,
+    spec: &crate::model::primer_map::PrimerMapSpec,
+    mut map_ui: PrimerMapUiState,
+    dark: bool,
+    zh: bool,
+    actions: &mut Vec<WhiteboardAction>,
+    deferred_edits: &mut Vec<DocEditOp>,
+) {
+    let orig_ui = map_ui.clone();
+    let mut embed_actions = Vec::new();
+    render_primer_map_interactive(ui, block_index, spec, &mut map_ui, dark, zh, &mut embed_actions);
+    for ea in embed_actions {
+        match ea {
+            PrimerMapEmbedAction::CopyText(text, toast) => {
+                actions.push(WhiteboardAction::CopyText(text, toast));
+            }
+            PrimerMapEmbedAction::SendToZukerFold { name, seq } => {
+                actions.push(WhiteboardAction::SendToZukerFold {
+                    name,
+                    seq,
+                    partner_seq: None,
+                });
+            }
+            PrimerMapEmbedAction::SendToSeqManager { name, desc, seq } => {
+                actions.push(WhiteboardAction::SendToSeqManager { name, desc, seq });
+            }
+        }
+    }
+
+    if map_ui.zoom != orig_ui.zoom
+        || map_ui.pan_frac != orig_ui.pan_frac
+        || map_ui.selected_primer != orig_ui.selected_primer
+        || map_ui.selected_feature != orig_ui.selected_feature
+        || map_ui.selected_amplicon != orig_ui.selected_amplicon
+    {
+        deferred_edits.push(DocEditOp::UpdatePrimerMapUi {
+            block_index,
+            state: map_ui,
+        });
+    }
+}
+
 fn draw_annotations_drawer(
     wb: &mut WhiteboardState,
     prefs: &crate::model::preferences::Preferences,
@@ -5078,5 +6048,61 @@ fn draw_annotations_drawer(
                 });
         },
     );
+}
+
+#[cfg(test)]
+mod clear_tests {
+    use super::*;
+
+    #[test]
+    fn clear_document_resets_editor_and_map_state() {
+        let mut wb = WhiteboardState::default();
+        wb.freeform_md = "# Test\nACGT".to_string();
+        wb.freeform_path = Some(PathBuf::from("test.md"));
+        wb.freeform_dirty = false;
+        wb.freeform_sel_range = Some((0, 4));
+        wb.pending_note_text = "note".to_string();
+        wb.active_annotation_index = Some(1);
+        wb.primer_map_ui.insert(0, PrimerMapUiState::default());
+
+        wb.clear_document();
+
+        assert!(wb.freeform_md.is_empty());
+        assert!(wb.freeform_path.is_none());
+        assert!(wb.freeform_dirty);
+        assert!(wb.freeform_sel_range.is_none());
+        assert!(wb.pending_note_text.is_empty());
+        assert!(wb.active_annotation_index.is_none());
+        assert!(wb.primer_map_ui.is_empty());
+    }
+
+    #[test]
+    fn clear_canvas_resets_cards_edges_view_and_selection() {
+        let mut wb = WhiteboardState::default();
+        assert!(!wb.doc.cards.is_empty());
+        wb.doc.pan = [120.0, -45.0];
+        wb.doc.zoom = 1.75;
+        wb.doc.dirty = false;
+        wb.connect_mode = true;
+        wb.connect_source_id = Some("c1".to_string());
+        wb.seq_search_query = "ATGC".to_string();
+        wb.show_raw_md_window = true;
+        wb.raw_md_buffer = "stale".to_string();
+
+        wb.clear_canvas();
+
+        assert!(wb.doc.cards.is_empty());
+        assert!(wb.doc.edges.is_empty());
+        assert_eq!(wb.doc.pan, [0.0, 0.0]);
+        assert!((wb.doc.zoom - 1.0).abs() < f32::EPSILON);
+        assert!(wb.doc.dirty);
+        assert!(wb.selected_card_id.is_none());
+        assert!(!wb.connect_mode);
+        assert!(wb.connect_source_id.is_none());
+        assert!(wb.last_sel_card_id.is_none());
+        assert!(wb.last_sel_range.is_none());
+        assert!(wb.seq_search_query.is_empty());
+        assert!(!wb.raw_md_buffer.contains("stale"));
+    }
 }
 

@@ -37,11 +37,11 @@ On Windows hosts using the `stable-x86_64-pc-windows-gnu` toolchain override, en
 - **Windows local self-extracting installer (`iexpress.exe`)**:
   ```powershell
   .\packaging\windows\build_local_installer.ps1
-  # Produces: dist\primerMAN-0.4.5-windows-x64-setup.exe
+  # Produces: dist\primerMAN-0.4.6-windows-x64-setup.exe
   ```
   Installs both `primerMAN.exe` and `primerman-cli.exe` to `%LOCALAPPDATA%\Programs\primerMAN`, creates Start Menu and Desktop shortcuts, and registers an entry in Windows Installed Apps / Uninstall.
-- **Windows CI installer (Inno Setup) & CLI archive**: `packaging/windows/primerMAN.iss` (built automatically by `.github/workflows/release.yml`, producing `primerMAN-0.4.5-windows-x64-setup.exe` and `primerman-cli-0.4.5-windows-x64.zip`).
-- **macOS Universal `.dmg` installer & CLI archive**: `packaging/macos/Info.plist` and `packaging/macos/build_dmg.sh` (built automatically by `.github/workflows/release.yml`, producing `primerMAN-0.4.5-macos-universal.dmg` bundling both `primerMAN` and `primerman-cli`, plus `primerman-cli-0.4.5-macos-universal.tar.gz`).
+- **Windows CI installer (Inno Setup) & CLI archive**: `packaging/windows/primerMAN.iss` (built automatically by `.github/workflows/release.yml`, producing `primerMAN-0.4.6-windows-x64-setup.exe` and `primerman-cli-0.4.6-windows-x64.zip`).
+- **macOS Universal `.dmg` installer & CLI archive**: `packaging/macos/Info.plist` and `packaging/macos/build_dmg.sh` (built automatically by `.github/workflows/release.yml`, producing `primerMAN-0.4.6-macos-universal.dmg` bundling both `primerMAN` and `primerman-cli`, plus `primerman-cli-0.4.6-macos-universal.tar.gz`).
 
 User preferences and primer databases are stored in:
 - **Windows**: `%APPDATA%\primerMAN\`
@@ -50,7 +50,7 @@ User preferences and primer databases are stored in:
 
 ## AI-Assisted Development
 
-The extended modules for the bidirectional Markdown whiteboard/freeform note (`src/model/whiteboard.rs`, `src/model/md_note.rs`, `src/ui/whiteboard_ui.rs`), zero-dependency AI-agent CLI & MCP server (`src/cli/`, `src/bin/primerman_cli.rs`, `docs/AI_CLI_GUIDE.md`), plasmid map & auto-annotation (`src/model/plasmid.rs`, `src/bio/plasmid_io.rs`, `src/bio/auto_annotate.rs`, `src/ui/plasmid_ui.rs`), molecular cloning suite (`src/bio/cloning.rs`, `src/ui/cloning_ui.rs`), and resizable connected node workspaces for knockout & point mutation (`src/ui/ko_ui/`, `src/ko/engine.rs`, `src/ko/mut_primer.rs`) were co-designed and implemented in clean-room pure Rust with the assistance of **Google Gemini (Co-Scientist Workbench AI)** with zero additional third-party crate dependencies.
+The extended modules for the bidirectional Markdown whiteboard/freeform note and interactive primer-feature maps (`src/model/whiteboard.rs`, `src/model/md_note.rs`, `src/model/primer_map.rs`, `src/ui/whiteboard_ui.rs`), zero-dependency AI-agent CLI & MCP server (`src/cli/`, `src/bin/primerman_cli.rs`, `docs/AI_CLI_GUIDE.md`), plasmid map & auto-annotation (`src/model/plasmid.rs`, `src/bio/plasmid_io.rs`, `src/bio/auto_annotate.rs`, `src/ui/plasmid_ui.rs`), molecular cloning suite (`src/bio/cloning.rs`, `src/ui/cloning_ui.rs`), and resizable connected node workspaces for knockout & point mutation (`src/ui/ko_ui/`, `src/ko/engine.rs`, `src/ko/mut_primer.rs`) were co-designed and implemented in clean-room pure Rust with the assistance of **Google Gemini (Co-Scientist Workbench AI)** with zero additional third-party crate dependencies.
 
 ## License, Third-Party Notices & Data Exclusions
 

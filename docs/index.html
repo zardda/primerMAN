@@ -16,7 +16,7 @@
         <a class="brand" href="#overview" aria-label="primerMAN Home">
           <span class="brand-mark" aria-hidden="true">pM</span>
           <span class="brand-name">primerMAN</span>
-          <span class="brand-version">v0.4.5</span>
+          <span class="brand-version">v0.4.6</span>
         </a>
 
         <button
@@ -117,24 +117,25 @@
               <h3>Resizable KO &amp; Point Mutation Nodes</h3>
               <p>
                 Drag-and-resize 3-column connected card workspaces for Split-Marker knockout
-                (<code>1F–8R</code> with custom insertion cassettes) and overlap-extension point
-                mutation (direct AA-to-AA substitution and codon-aligned viewer).
+                (<code>1F–8R</code> with live clickable bottom MD primer-feature map and custom
+                insertion cassettes) and overlap-extension point mutation (AA-to-AA substitution).
               </p>
             </article>
             <article class="card highlight-card">
               <h3>Plasmids, Cloning &amp; Trace Alignment</h3>
               <p>
-                Circular/linear plasmid maps with collision-free enzyme labels, dual-site
-                insertion, simulated agarose gels, Golden Gate, Gibson, Gateway BP/LR, multi-track
-                genome browsing, and peak-anchored Sanger <code>.ab1</code> alignment.
+                Circular/linear plasmid maps with drag-to-select sequence (incl. origin wrap),
+                collision-free enzyme labels, dual-site insertion, gels, Golden Gate/Gibson/Gateway,
+                genome primer overlay tracks, and peak-anchored Sanger <code>.ab1</code> alignment.
               </p>
             </article>
             <article class="card highlight-card">
-              <h3>Whiteboard (.md) &amp; 45-Tool AI CLI</h3>
+              <h3>Interactive MD Maps &amp; 45-Tool AI CLI</h3>
               <p>
-                Bidirectional plain-text Markdown lab notes (5-color highlights, below-sequence
-                RC, auto PCR summary cards) seamlessly integrated with
-                <code>primerman-cli</code> and its built-in JSON-RPC 2.0 MCP stdio server.
+                Bidirectional Markdown notes with interactive clickable
+                <code>primerman-map</code> blocks, native <code>&lt;details&gt;</code> folding,
+                pipe tables, and one-click clear — paired with <code>primerman-cli</code>
+                (<code>--format md</code> / <code>--md-out</code>) and MCP stdio server.
               </p>
             </article>
           </div>
@@ -173,8 +174,8 @@
               <div class="doc-card-tag">Workspaces</div>
               <h3>Knockout &amp; Point Mutation</h3>
               <p>
-                <code>Knockout (1F-8R)</code> custom cassettes &amp; resizable node graph ·
-                <code>Point Mutation</code> AA/SNP viewer &amp; bottom OE-PCR workspace.
+                <code>Knockout (1F-8R)</code> live interactive MD map, custom cassettes &amp; node
+                graph · <code>Point Mutation</code> AA/SNP viewer &amp; OE-PCR workspace.
               </p>
             </a>
 
@@ -182,8 +183,9 @@
               <div class="doc-card-tag">Workspaces</div>
               <h3>Genome Browser &amp; Sequence Analysis</h3>
               <p>
-                <code>Genome Browser</code> · <code>Trace Align</code> (<code>.ab1</code>) ·
-                <code>Enzyme</code> (214) · <code>Motif</code> (67) · <code>Align</code>.
+                <code>Genome Browser</code> primer overlay track · <code>Trace Align</code>
+                (<code>.ab1</code>) · <code>Enzyme</code> (214) · <code>Motif</code> (67) ·
+                <code>Align</code>.
               </p>
             </a>
 
@@ -191,8 +193,9 @@
               <div class="doc-card-tag">Workspaces</div>
               <h3>Plasmid Map, Cloning &amp; Whiteboard</h3>
               <p>
-                <code>Plasmid Map</code> · <code>Cloning</code> (Gel/Ligation/GG/Gibson/Gateway) ·
-                <code>Whiteboard (.md)</code> notes &amp; card boards.
+                <code>Plasmid Map</code> drag-to-select · <code>Cloning</code>
+                (Gel/Ligation/GG/Gibson/Gateway) · <code>Whiteboard (.md)</code> interactive maps
+                &amp; one-click clear.
               </p>
             </a>
 
@@ -201,7 +204,8 @@
               <h3>AI-Agent CLI &amp; MCP Server</h3>
               <p>
                 Complete reference for all <strong>45</strong> <code>primerman-cli</code> tools,
-                JSON envelopes, NDJSON batch pipelines, and MCP configuration.
+                <code>--format md</code> / <code>--md-out</code>, JSON envelopes, NDJSON batch
+                pipelines, and MCP configuration.
               </p>
             </a>
 

@@ -117,7 +117,9 @@ pub fn tool_catalog() -> Vec<Value> {
                     "template_file": { "type": "string", "description": "Optional template FASTA/GenBank/pmseq file path." },
                     "na_mm": { "type": "number", "default": 50.0 },
                     "mg_mm": { "type": "number", "default": 1.5 },
-                    "temp_c": { "type": "number", "default": 25.0 }
+                    "temp_c": { "type": "number", "default": 25.0 },
+                    "md_out": { "type": "string", "description": "Optional .md path to write an interactive primer-feature map (for pair mode)." },
+                    "include_md": { "type": "boolean", "default": false, "description": "Include rendered interactive Markdown in `interactive_md` (automatic with `--format md`)." }
                 },
                 "required": ["sense"]
             }
@@ -139,7 +141,9 @@ pub fn tool_catalog() -> Vec<Value> {
                     "stringency": { "type": "string", "enum": ["very-high", "high", "medium", "low"], "default": "high" },
                     "search_type": { "type": "string", "enum": ["pairs", "sense", "antisense", "both"], "default": "pairs" },
                     "top": { "type": "integer", "default": 10, "description": "Maximum number of top results to return." },
-                    "export_whiteboard": { "type": "string", "description": "Optional .md path to write top pair + template as a draggable Markdown whiteboard." }
+                    "export_whiteboard": { "type": "string", "description": "Optional .md path to write top pair + template as a draggable Markdown whiteboard." },
+                    "md_out": { "type": "string", "description": "Optional .md path to write an interactive clickable primer-feature map Markdown document." },
+                    "include_md": { "type": "boolean", "default": false, "description": "Include rendered interactive Markdown in `interactive_md` (automatic with `--format md`)." }
                 }
             }
         }),
@@ -623,7 +627,9 @@ pub fn tool_catalog() -> Vec<Value> {
                     "ignore_tx": { "type": "array", "items": { "type": "string" }, "description": "Optional adjacent transcript IDs to ignore." },
                     "csv_out": { "type": "string", "description": "Optional CSV output path." },
                     "xlsx_out": { "type": "string", "description": "Optional Excel (.xlsx) output path." },
-                    "svg_out": { "type": "string", "description": "Optional SVG schematic output path." }
+                    "svg_out": { "type": "string", "description": "Optional SVG schematic output path." },
+                    "md_out": { "type": "string", "description": "Optional interactive clickable primer-feature map Markdown (.md) output path." },
+                    "include_md": { "type": "boolean", "default": false, "description": "Include rendered interactive Markdown in `interactive_md` (automatic with `--format md`)." }
                 },
                 "required": ["gene"]
             }
@@ -645,7 +651,9 @@ pub fn tool_catalog() -> Vec<Value> {
                     "genome_fa": { "type": "string" },
                     "genome_ann": { "type": "string" },
                     "csv_out": { "type": "string" },
-                    "xlsx_out": { "type": "string" }
+                    "xlsx_out": { "type": "string" },
+                    "md_out": { "type": "string", "description": "Optional interactive clickable primer-feature map Markdown (.md) output path." },
+                    "include_md": { "type": "boolean", "default": false, "description": "Include rendered interactive Markdown in `interactive_md` (automatic with `--format md`)." }
                 },
                 "required": ["muts"]
             }
@@ -763,7 +771,9 @@ pub fn tool_catalog() -> Vec<Value> {
                     "flank_down": { "type": "integer", "default": 0 },
                     "revcomp": { "type": "boolean", "default": false },
                     "fasta": { "type": "string", "description": "Optional custom FASTA/FASTA.gz path." },
-                    "ann": { "type": "string", "description": "Optional custom GFF3/GTF path." }
+                    "ann": { "type": "string", "description": "Optional custom GFF3/GTF path." },
+                    "md_out": { "type": "string", "description": "Optional interactive Markdown (.md) output path." },
+                    "include_md": { "type": "boolean", "default": false, "description": "Include rendered interactive Markdown in `interactive_md` (automatic with `--format md`)." }
                 }
             }
         }),

@@ -108,6 +108,40 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
                 );
             }
         }
+        if ui
+            .add_enabled(has_pair, egui::Button::new(tr(zh, "📄 Interactive MD", "📄 交互式 MD")))
+            .on_hover_text(tr(
+                zh,
+                "Generate an interactive Markdown primer-feature map and open in Whiteboard preview",
+                "生成可点击查看引物与上下游序列的交互式 Markdown (.md) 图谱并在白板预览",
+            ))
+            .clicked()
+        {
+            if let Some(pair) = app.current_pair.clone() {
+                let pfeats = if app.plasmid_map.doc.len() == dna.len() {
+                    app.plasmid_map.doc.features.as_slice()
+                } else {
+                    &[]
+                };
+                let spec = crate::model::primer_map::build_pcr_primer_map(
+                    &doc_prefix,
+                    &dna,
+                    start_5p,
+                    &pair,
+                    pfeats,
+                );
+                app.whiteboard.open_interactive_md_doc(spec.to_markdown(), false);
+                app.active_tab = WorkspaceTab::Whiteboard;
+                app.set_status(
+                    tr(
+                        zh,
+                        "Generated interactive Markdown primer map in Whiteboard.",
+                        "已生成交互式引物 Markdown 图谱并打开白板预览。",
+                    ),
+                    false,
+                );
+            }
+        }
         ui.separator();
         ui.label(tr(zh, "Direct Select:", "直接点选链:"));
         ui.selectable_value(&mut app.direct_select_strand, PrimerStrand::Sense, egui::RichText::new("Sense (5'→3')").color(egui::Color32::from_rgb(30, 100, 210)));

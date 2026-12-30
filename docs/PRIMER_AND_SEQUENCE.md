@@ -26,6 +26,7 @@ Menu path: `Function → Primer Design` (`Ctrl+P`)
 - Interactive `egui::Painter` Direct Select sequence canvas highlighting Sense and Anti-sense primers alongside a PCR product schematic bar.
 - Live properties table: Rating, Seq No, Length, $T_m$, GC%, Degeneracy, µg/OD, Product Length/$T_m$, and optimum annealing temperature ($T_{a,\text{opt}}$).
 - **Secondary Structures Matrix**: Hairpin, Self-Dimer, False Priming, and Cross Dimer bond diagrams (`|` consecutive, `:` non-contiguous) with full report export.
+- **Interactive MD Export**: One-click **`Interactive MD`** button generates a clickable `primerman-map` Markdown document for the active primer pair and opens it in `Whiteboard (.md)`.
 
 ### 2.2 Automatic & Manual Primer Search
 Menu path: `Function → Search Primers...`

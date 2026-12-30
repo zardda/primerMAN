@@ -37,13 +37,13 @@ jobs:
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
           & $iscc packaging\windows\primerMAN.iss
-          Get-Item dist\primerMAN-0.4.5-windows-x64-setup.exe
+          Get-Item dist\primerMAN-0.4.6-windows-x64-setup.exe
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: dist/primerMAN-0.4.5-windows-x64-setup.exe
+          path: dist/primerMAN-0.4.6-windows-x64-setup.exe
           if-no-files-found: error
 
   build-macos:
@@ -77,13 +77,13 @@ jobs:
             target/x86_64-apple-darwin/release/primerman-cli
           file target/primerMAN-universal target/primerman-cli-universal
           chmod +x packaging/macos/build_dmg.sh
-          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.4.5-macos-universal.dmg target/primerman-cli-universal
+          ./packaging/macos/build_dmg.sh target/primerMAN-universal dist/primerMAN-0.4.6-macos-universal.dmg target/primerman-cli-universal
 
       - name: Upload macOS installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-installer
-          path: dist/primerMAN-0.4.5-macos-universal.dmg
+          path: dist/primerMAN-0.4.6-macos-universal.dmg
           if-no-files-found: error
 
   publish-release:
@@ -111,18 +111,18 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${TAG}" != v* ]]; then
-            TAG="v0.4.5"
+            TAG="v0.4.6"
           fi
           ls -lh dist/
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              dist/primerMAN-0.4.5-windows-x64-setup.exe \
-              dist/primerMAN-0.4.5-macos-universal.dmg \
+              dist/primerMAN-0.4.6-windows-x64-setup.exe \
+              dist/primerMAN-0.4.6-macos-universal.dmg \
               --clobber
           else
             gh release create "${TAG}" \
-              dist/primerMAN-0.4.5-windows-x64-setup.exe \
-              dist/primerMAN-0.4.5-macos-universal.dmg \
+              dist/primerMAN-0.4.6-windows-x64-setup.exe \
+              dist/primerMAN-0.4.6-macos-universal.dmg \
               --title "primerMAN ${TAG}" \
-              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG} (including bundled primerman-cli with 45 AI/MCP tools). Highlights: 3-column resizable node card workspaces for Split-Marker Knockout and Point Mutation with 4 paired-primer summary nodes and port connectors, custom insertion cassette / selection marker interface in both GUI and primerman-cli ko design, Point Mutation node workspace moved cleanly to the page bottom (schematic diagram removed), and full Whiteboard paired summary export."
+              --notes "Windows x64 installer and macOS Universal (Apple Silicon + Intel) DMG installer for primerMAN ${TAG} (including bundled primerman-cli with 45 AI/MCP tools). Highlights: interactive clickable Markdown primer-feature maps (primerman-map blocks + summary tables + native collapsible <details> sequence blocks) across Knockout, Point Mutation, Primer Design, Genome Browser, and primerman-cli (--format md, --include-md, --md-out); Knockout bottom schematic upgraded to the live interactive MD primer-feature map with Send/Append/Export .md actions (preserving SVG/PNG export and failure diagnostics); Whiteboard one-click Clear Doc / Clear Board, native <details> collapsible headers, and pipe table rendering; Plasmid Map drag-to-select sequence (Select Range default mode on circular—including origin wrap-around—and linear maps with live selection action bar); and Genome Browser interactive Primer overlay track with one-click Insert into Interactive MD."
           fi

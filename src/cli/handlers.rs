@@ -825,11 +825,38 @@ pub fn handle_primer_analyze(args: &Value) -> Result<Value, CliError> {
             &prefs,
         );
         let pair = analyze_primer_pair(sense_analysis, anti_analysis, &template, &prefs);
+        let include_md = arg_bool(args, "include_md", false);
+        let md_out_arg = arg_str(args, "md_out");
+        let mut interactive_md: Option<String> = None;
+        let mut md_out_written: Option<String> = None;
+        if include_md || md_out_arg.is_some() {
+            let title = template_name
+                .clone()
+                .unwrap_or_else(|| "PCR_Analyze".to_string());
+            let spec = crate::model::primer_map::build_pcr_primer_map(
+                &title,
+                &template,
+                1,
+                &pair,
+                &[],
+            );
+            let md = spec.to_markdown();
+            if let Some(md_path) = md_out_arg {
+                std::fs::write(&md_path, &md)
+                    .map_err(|e| CliError::io(format!("Failed writing md_out {}: {}", md_path, e)))?;
+                md_out_written = Some(md_path);
+            }
+            if include_md {
+                interactive_md = Some(md);
+            }
+        }
         Ok(json!({
             "mode": "pair",
             "template_name": template_name,
             "template_length": template.len(),
             "pair": serialize_pair_analysis(&pair, &prefs),
+            "md_out": md_out_written,
+            "interactive_md": interactive_md,
         }))
     } else {
         Ok(json!({
@@ -1018,6 +1045,34 @@ pub fn handle_primer_search(args: &Value) -> Result<Value, CliError> {
         exported_wb = Some(wb_path);
     }
 
+    let include_md = arg_bool(args, "include_md", false);
+    let md_out_arg = arg_str(args, "md_out");
+    let mut md_out_written: Option<String> = None;
+    let mut interactive_md: Option<String> = None;
+    if include_md || md_out_arg.is_some() {
+        if let Some(best) = results.pairs.first() {
+            let title = template_name
+                .clone()
+                .unwrap_or_else(|| "PCR_Design".to_string());
+            let spec = crate::model::primer_map::build_pcr_primer_map(
+                &title,
+                &template,
+                1,
+                best,
+                &[],
+            );
+            let md = spec.to_markdown();
+            if let Some(md_path) = md_out_arg {
+                std::fs::write(&md_path, &md)
+                    .map_err(|e| CliError::io(format!("Failed writing md_out {}: {}", md_path, e)))?;
+                md_out_written = Some(md_path);
+            }
+            if include_md {
+                interactive_md = Some(md);
+            }
+        }
+    }
+
     let pairs_json: Vec<Value> = results
         .pairs
         .iter()
@@ -1049,6 +1104,8 @@ pub fn handle_primer_search(args: &Value) -> Result<Value, CliError> {
         "sense_primers": sense_json,
         "antisense_primers": anti_json,
         "exported_whiteboard": exported_wb,
+        "md_out": md_out_written,
+        "interactive_md": interactive_md,
     }))
 }
 
@@ -3125,6 +3182,22 @@ pub fn handle_ko_design(args: &Value) -> Result<Value, CliError> {
                     );
                 }
             }
+            let include_md = arg_bool(args, "include_md", false);
+            let md_out_arg = arg_str(args, "md_out");
+            let mut md_out: Option<String> = None;
+            let mut interactive_md: Option<String> = None;
+            if include_md || md_out_arg.is_some() {
+                let spec = crate::model::primer_map::build_ko_primer_map(&r, Some(&ds));
+                let md = spec.to_markdown();
+                if let Some(path) = md_out_arg {
+                    std::fs::write(&path, &md)
+                        .map_err(|e| CliError::io(format!("Failed writing md_out {}: {}", path, e)))?;
+                    md_out = Some(path);
+                }
+                if include_md {
+                    interactive_md = Some(md);
+                }
+            }
             Ok(json!({
                 "ok": true,
                 "gene": r.gene,
@@ -3148,6 +3221,8 @@ pub fn handle_ko_design(args: &Value) -> Result<Value, CliError> {
                 "csv_out": csv_out,
                 "xlsx_out": xlsx_out,
                 "svg_out": svg_out,
+                "md_out": md_out,
+                "interactive_md": interactive_md,
             }))
         }
         crate::ko::engine::DesignOutcome::Failed(f) => Err(CliError::runtime(format!(
@@ -3239,6 +3314,27 @@ pub fn handle_mut_design(args: &Value) -> Result<Value, CliError> {
         })
         .collect();
 
+    let include_md = arg_bool(args, "include_md", false);
+    let md_out_arg = arg_str(args, "md_out");
+    let mut md_out: Option<String> = None;
+    let mut interactive_md: Option<String> = None;
+    if include_md || md_out_arg.is_some() {
+        let ds_opt = resolve_ko_dataset_and_cfg(args).ok().map(|(_, d, _)| d);
+        if let Some(spec) =
+            crate::model::primer_map::build_mut_primer_map(&res, 0, ds_opt.as_ref())
+        {
+            let md = spec.to_markdown();
+            if let Some(path) = md_out_arg {
+                std::fs::write(&path, &md)
+                    .map_err(|e| CliError::io(format!("Failed writing md_out {}: {}", path, e)))?;
+                md_out = Some(path);
+            }
+            if include_md {
+                interactive_md = Some(md);
+            }
+        }
+    }
+
     Ok(json!({
         "gene": res.gene,
         "tx": res.tx,
@@ -3251,6 +3347,8 @@ pub fn handle_mut_design(args: &Value) -> Result<Value, CliError> {
         "items": items_json,
         "csv_out": csv_out,
         "xlsx_out": xlsx_out,
+        "md_out": md_out,
+        "interactive_md": interactive_md,
     }))
 }
 
@@ -3764,6 +3862,73 @@ pub fn handle_genome_extract(args: &Value) -> Result<Value, CliError> {
         seq = reverse_complement(&seq);
     }
 
+    let include_md = arg_bool(args, "include_md", false);
+    let md_out_arg = arg_str(args, "md_out");
+    let mut md_out: Option<String> = None;
+    let mut interactive_md: Option<String> = None;
+    if include_md || md_out_arg.is_some() {
+        let mut features = Vec::new();
+        if let Some(ref gid) = resolved_gene {
+            if let Some(g) = ds.genes.get(gid) {
+                features.push(crate::model::primer_map::MapFeature {
+                    name: g.id.clone(),
+                    kind: "gene".to_string(),
+                    start_1: g.start.max(1) as usize,
+                    end_1: g.end.max(g.start).max(1) as usize,
+                    strand: g.strand,
+                    color: Some("#16a34a".to_string()),
+                    note: "Extracted target gene".to_string(),
+                });
+                if let Some(exons) = g.exon_sets.first() {
+                    for (ei, &(es, ee)) in exons.iter().enumerate() {
+                        features.push(crate::model::primer_map::MapFeature {
+                            name: format!("{} Exon {}", g.id, ei + 1),
+                            kind: "exon".to_string(),
+                            start_1: es.max(1) as usize,
+                            end_1: ee.max(es).max(1) as usize,
+                            strand: g.strand,
+                            color: Some("#059669".to_string()),
+                            note: String::new(),
+                        });
+                    }
+                }
+            }
+        }
+        let fwd_seq = String::from_utf8_lossy(&bytes[(s1 - 1) as usize..e1 as usize])
+            .to_ascii_uppercase();
+        let capped = if fwd_seq.len() > crate::model::primer_map::MAX_EMBEDDED_REF_BP {
+            fwd_seq[..crate::model::primer_map::MAX_EMBEDDED_REF_BP].to_string()
+        } else {
+            fwd_seq
+        };
+        let spec = crate::model::primer_map::PrimerMapSpec {
+            title: resolved_gene
+                .as_deref()
+                .map(|g| format!("Genome Extract: {g} ({chrom}:{s1}..{e1})"))
+                .unwrap_or_else(|| format!("Genome Extract: {chrom}:{s1}..{e1}")),
+            subtitle: format!("{} bp extracted (flanks -{flank_up}/+{flank_down})", seq.len()),
+            kind: "browser".to_string(),
+            chrom: chrom.clone(),
+            start_1: s1.max(1) as usize,
+            end_1: e1.max(s1).max(1) as usize,
+            strand: if revcomp { '-' } else { '+' },
+            ref_seq: capped,
+            warnings: Vec::new(),
+            features,
+            primers: Vec::new(),
+            amplicons: Vec::new(),
+        };
+        let md = spec.to_markdown();
+        if let Some(path) = md_out_arg {
+            std::fs::write(&path, &md)
+                .map_err(|e| CliError::io(format!("Failed writing md_out {}: {}", path, e)))?;
+            md_out = Some(path);
+        }
+        if include_md {
+            interactive_md = Some(md);
+        }
+    }
+
     Ok(json!({
         "chrom": chrom,
         "gene": resolved_gene,
@@ -3773,6 +3938,8 @@ pub fn handle_genome_extract(args: &Value) -> Result<Value, CliError> {
         "length_bp": seq.len(),
         "gc_percent": round2(gc_percent(&seq)),
         "sequence": seq,
+        "md_out": md_out,
+        "interactive_md": interactive_md,
     }))
 }
 

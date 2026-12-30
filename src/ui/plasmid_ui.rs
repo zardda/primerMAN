@@ -45,12 +45,29 @@ pub enum EnzymeDisplayFilter {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlasmidDragMode {
+    SelectRange,
+    RotateOrPan,
+}
+
+impl Default for PlasmidDragMode {
+    fn default() -> Self {
+        Self::SelectRange
+    }
+}
+
 pub struct PlasmidMapState {
     pub doc: PlasmidDoc,
     pub view_mode: MapViewMode,
     pub zoom: f32,
     pub rotation_deg: f32,
     pub linear_pan_frac: f32,
+    pub drag_mode: PlasmidDragMode,
+    pub drag_anchor_bp: Option<usize>,
+    pub drag_last_angle: Option<f32>,
+    pub drag_accum_rad: f32,
+    pub selected_range: Option<(usize, usize)>,
     pub enzyme_filter: EnzymeDisplayFilter,
     pub custom_enzymes: HashSet<String>,
     pub enzyme_search: String,
@@ -108,6 +125,11 @@ impl Default for PlasmidMapState {
             zoom: 1.0,
             rotation_deg: 0.0,
             linear_pan_frac: 0.0,
+            drag_mode: PlasmidDragMode::SelectRange,
+            drag_anchor_bp: None,
+            drag_last_angle: None,
+            drag_accum_rad: 0.0,
+            selected_range: None,
             enzyme_filter: EnzymeDisplayFilter::UniqueOnly,
             custom_enzymes: HashSet::new(),
             enzyme_search: String::new(),
@@ -166,6 +188,10 @@ impl PlasmidMapState {
         self.cuts_dirty = true;
         self.zoom = 1.0;
         self.rotation_deg = 0.0;
+        self.drag_anchor_bp = None;
+        self.drag_last_angle = None;
+        self.drag_accum_rad = 0.0;
+        self.selected_range = None;
         self.linear_pan_frac = 0.0;
         self.pull_start_bp = 1;
         self.pull_end_bp = n.min(300).max(1);
@@ -290,6 +316,11 @@ enum PlasmidUiAction {
     SendToPrimerDesign,
     SendToCloningDigest,
     SendToWhiteboard,
+    SendSelectionToPrimerDesign {
+        name: String,
+        desc: String,
+        seq: String,
+    },
     PullRegionToWhiteboard {
         name: String,
         seq: String,
@@ -514,6 +545,23 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
         );
 
         ui.separator();
+        ui.selectable_value(
+            &mut app.plasmid_map.drag_mode,
+            PlasmidDragMode::SelectRange,
+            tr(zh, "🖱 Select", "🖱 拖拉选区"),
+        )
+        .on_hover_text(tr(
+            zh,
+            "Left-drag to select DNA sequence (Alt or right-drag rotates/pans)",
+            "左键拖拽直接选中 DNA 序列（Alt+左键 / 右键拖拽旋转或平移）",
+        ));
+        ui.selectable_value(
+            &mut app.plasmid_map.drag_mode,
+            PlasmidDragMode::RotateOrPan,
+            tr(zh, "🔄 Rotate/Pan", "🔄 旋转/平移"),
+        );
+
+        ui.separator();
         if ui.small_button("−").clicked() {
             app.plasmid_map.zoom = (app.plasmid_map.zoom / 1.15).clamp(0.55, 3.0);
         }
@@ -561,6 +609,100 @@ pub fn draw(app: &mut PrimerManApp, ctx: &egui::Context, ui: &mut egui::Ui) {
     });
 
     ui.separator();
+
+    // Live selected sequence action bar (shown whenever a user drags a range on Circular/Linear map)
+    if let Some((s1, e1)) = app.plasmid_map.selected_range {
+        let sel_seq = app.plasmid_map.doc.slice_circular_1based(s1, e1);
+        let sel_len = sel_seq.len();
+        let wraps = s1 > e1 && app.plasmid_map.doc.topology == Topology::Circular;
+        let metrics = crate::model::whiteboard::compute_live_metrics(&sel_seq, &prefs_snapshot);
+        let bar_bg = if dark {
+            egui::Color32::from_rgb(18, 30, 48)
+        } else {
+            egui::Color32::from_rgb(239, 246, 255)
+        };
+        let bar_border = if dark {
+            egui::Color32::from_rgb(56, 189, 248)
+        } else {
+            egui::Color32::from_rgb(125, 211, 252)
+        };
+        egui::Frame::new()
+            .fill(bar_bg)
+            .stroke(egui::Stroke::new(1.0_f32, bar_border))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "✂ {}{}..{} ({} bp · GC {:.1}%)",
+                            if wraps { "↻ " } else { "" },
+                            s1,
+                            e1,
+                            sel_len,
+                            metrics.gc_percent
+                        ))
+                        .strong()
+                        .monospace()
+                        .size(12.0),
+                    );
+                    if (12..=60).contains(&sel_len) {
+                        let sl_tm = metrics
+                            .tm_santalucia
+                            .map(|v| format!(" / SL {v:.1}°C"))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Tm {:.1}°C{}",
+                                metrics.tm_breslauer, sl_tm
+                            ))
+                            .small()
+                            .monospace(),
+                        );
+                    }
+                    if ui.small_button(tr(zh, "Copy", "复制")).clicked() {
+                        ctx.copy_text(sel_seq.clone());
+                        app.set_status(format!("Copied {}..{} ({sel_len} bp).", s1, e1), false);
+                    }
+                    if ui.small_button(tr(zh, "Copy RC", "复制 RC")).clicked() {
+                        let rc = crate::model::iupac::reverse_complement(&sel_seq);
+                        ctx.copy_text(rc);
+                        app.set_status(format!("Copied RC({}..{}) ({sel_len} bp).", s1, e1), false);
+                    }
+                    if ui.small_button(tr(zh, "→ Primer Design", "🎯 送入引物设计")).clicked() {
+                        actions.push(PlasmidUiAction::SendSelectionToPrimerDesign {
+                            name: format!("{}_{}_{}", app.plasmid_map.doc.name, s1, e1),
+                            desc: format!("Selected from {} ({}..{}, {} bp)", app.plasmid_map.doc.name, s1, e1, sel_len),
+                            seq: sel_seq.clone(),
+                        });
+                    }
+                    if ui.small_button(tr(zh, "→ Whiteboard", "🗒 拉取到白板")).clicked() {
+                        actions.push(PlasmidUiAction::PullRegionToWhiteboard {
+                            name: format!("{}_{}_{}", app.plasmid_map.doc.name, s1, e1),
+                            seq: sel_seq.clone(),
+                            note: format!("Pulled by drag-select from {} ({}..{}, {} bp)", app.plasmid_map.doc.name, s1, e1, sel_len),
+                            to_md_note: false,
+                            jump: true,
+                        });
+                    }
+                    if ui.small_button(tr(zh, "Save Feature", "🏷 存为新特征")).clicked() {
+                        app.plasmid_map.feat_name_buf = format!("Region_{s1}_{e1}");
+                        app.plasmid_map.feat_start_buf = s1.to_string();
+                        app.plasmid_map.feat_end_buf = e1.to_string();
+                        app.set_status(
+                            tr(zh, "Filled coordinates into Feature Editor on the right.", "已将选区坐标填入右侧特征编辑器。"),
+                            false,
+                        );
+                    }
+                    if ui.small_button("✕").clicked() {
+                        app.plasmid_map.selected_range = None;
+                        app.plasmid_map.drag_anchor_bp = None;
+                        app.plasmid_map.drag_last_angle = None;
+                    }
+                });
+            });
+        ui.add_space(4.0);
+    }
 
     // -----------------------------------------------------------------------
     // Split Canvas (Left) + Feature & Enzyme Inspector (Right)
@@ -651,18 +793,6 @@ fn draw_circular_map(
         egui::StrokeKind::Inside,
     );
 
-    // Mouse wheel zoom & drag to rotate
-    if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll.abs() > 0.1 {
-            let factor = if scroll > 0.0 { 1.08 } else { 1.0 / 1.08 };
-            state.zoom = (state.zoom * factor).clamp(0.55, 3.0);
-        }
-    }
-    if response.dragged() {
-        state.rotation_deg = (state.rotation_deg + response.drag_delta().x * 0.45) % 360.0;
-    }
-
     let n = state.doc.len();
     if n == 0 {
         painter.text(
@@ -678,6 +808,82 @@ fn draw_circular_map(
     let center = rect.center();
     let base_r = (rect.width().min(rect.height()) * 0.27 * state.zoom).clamp(64.0, 280.0);
     let rot_rad = state.rotation_deg.to_radians();
+
+    // Mouse wheel zoom + drag-to-select (default) OR Alt/right/Rotate-mode rotation
+    if response.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll.abs() > 0.1 {
+            let factor = if scroll > 0.0 { 1.08 } else { 1.0 / 1.08 };
+            state.zoom = (state.zoom * factor).clamp(0.55, 3.0);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.selected_range = None;
+            state.drag_anchor_bp = None;
+            state.drag_last_angle = None;
+        }
+    }
+    let force_rotate = state.drag_mode == PlasmidDragMode::RotateOrPan
+        || ui.input(|i| i.modifiers.alt)
+        || response.dragged_by(egui::PointerButton::Secondary)
+        || response.dragged_by(egui::PointerButton::Middle);
+    if force_rotate && response.dragged() {
+        state.rotation_deg = (state.rotation_deg + response.drag_delta().x * 0.45) % 360.0;
+    } else if state.drag_mode == PlasmidDragMode::SelectRange {
+        let angle_to_bp = |ang: f32| -> usize {
+            let norm = (ang + std::f32::consts::FRAC_PI_2 - rot_rad)
+                .rem_euclid(std::f32::consts::TAU);
+            let idx0 = ((norm / std::f32::consts::TAU) * n as f32).floor() as usize;
+            (idx0 % n) + 1
+        };
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(pp) = response.interact_pointer_pos() {
+                let ang = (pp.y - center.y).atan2(pp.x - center.x);
+                let bp = angle_to_bp(ang);
+                state.drag_anchor_bp = Some(bp);
+                state.drag_last_angle = Some(ang);
+                state.drag_accum_rad = 0.0;
+                state.selected_range = Some((bp, bp));
+                state.pull_start_bp = bp;
+                state.pull_end_bp = bp;
+                state.pull_highlight_on_map = true;
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(anchor), Some(last_ang), Some(pp)) = (
+                state.drag_anchor_bp,
+                state.drag_last_angle,
+                response.interact_pointer_pos(),
+            ) {
+                let ang = (pp.y - center.y).atan2(pp.x - center.x);
+                let mut da = ang - last_ang;
+                while da > std::f32::consts::PI {
+                    da -= std::f32::consts::TAU;
+                }
+                while da < -std::f32::consts::PI {
+                    da += std::f32::consts::TAU;
+                }
+                state.drag_accum_rad += da;
+                state.drag_last_angle = Some(ang);
+                let cur_bp = angle_to_bp(ang);
+                let (s, e) = if state.doc.topology == Topology::Circular {
+                    if state.drag_accum_rad >= 0.0 {
+                        (anchor, cur_bp)
+                    } else {
+                        (cur_bp, anchor)
+                    }
+                } else {
+                    (anchor.min(cur_bp), anchor.max(cur_bp))
+                };
+                state.selected_range = Some((s, e));
+                state.pull_start_bp = s;
+                state.pull_end_bp = e;
+                state.pull_highlight_on_map = true;
+            }
+        }
+        if response.drag_stopped() {
+            state.drag_anchor_bp = None;
+            state.drag_last_angle = None;
+        }
+    }
 
     let backbone_col = if dark {
         egui::Color32::from_rgb(148, 163, 184)
@@ -1012,19 +1218,6 @@ fn draw_linear_map(
         egui::StrokeKind::Inside,
     );
 
-    if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll.abs() > 0.1 {
-            let factor = if scroll > 0.0 { 1.12 } else { 1.0 / 1.12 };
-            state.zoom = (state.zoom * factor).clamp(1.0, 8.0);
-        }
-    }
-    if response.dragged() {
-        let span = 1.0 / state.zoom.max(1.0);
-        state.linear_pan_frac = (state.linear_pan_frac - response.drag_delta().x / rect.width() * span)
-            .clamp(0.0, (1.0 - span).max(0.0));
-    }
-
     let n = state.doc.len();
     if n == 0 {
         return;
@@ -1041,6 +1234,55 @@ fn draw_linear_map(
         let frac = (bp0 / n as f32 - vis_start) / vis_span;
         track_left + frac * track_w
     };
+    let x_to_bp1 = |px: f32| -> usize {
+        let frac = ((px - track_left) / track_w).clamp(0.0, 1.0);
+        let bp0 = ((vis_start + frac * vis_span) * n as f32).floor() as usize;
+        bp0.min(n.saturating_sub(1)) + 1
+    };
+
+    if response.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll.abs() > 0.1 {
+            let factor = if scroll > 0.0 { 1.12 } else { 1.0 / 1.12 };
+            state.zoom = (state.zoom * factor).clamp(1.0, 8.0);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.selected_range = None;
+            state.drag_anchor_bp = None;
+        }
+    }
+    let force_pan = state.drag_mode == PlasmidDragMode::RotateOrPan
+        || ui.input(|i| i.modifiers.alt)
+        || response.dragged_by(egui::PointerButton::Secondary)
+        || response.dragged_by(egui::PointerButton::Middle);
+    if force_pan && response.dragged() {
+        let span = 1.0 / state.zoom.max(1.0);
+        state.linear_pan_frac = (state.linear_pan_frac - response.drag_delta().x / rect.width() * span)
+            .clamp(0.0, (1.0 - span).max(0.0));
+    } else if state.drag_mode == PlasmidDragMode::SelectRange {
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(pp) = response.interact_pointer_pos() {
+                let bp = x_to_bp1(pp.x);
+                state.drag_anchor_bp = Some(bp);
+                state.selected_range = Some((bp, bp));
+                state.pull_start_bp = bp;
+                state.pull_end_bp = bp;
+                state.pull_highlight_on_map = true;
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(anchor), Some(pp)) = (state.drag_anchor_bp, response.interact_pointer_pos()) {
+                let cur_bp = x_to_bp1(pp.x);
+                let (s, e) = (anchor.min(cur_bp), anchor.max(cur_bp));
+                state.selected_range = Some((s, e));
+                state.pull_start_bp = s;
+                state.pull_end_bp = e;
+                state.pull_highlight_on_map = true;
+            }
+        }
+        if response.drag_stopped() {
+            state.drag_anchor_bp = None;
+        }
+    }
 
     // Backbone bar
     let backbone_col = if dark {
@@ -2385,6 +2627,13 @@ fn execute_plasmid_action(
                 tr(zh, "Sent plasmid to Molecular Cloning workbench.", "已将质粒发送至分子克隆工作台。"),
                 false,
             );
+        }
+        PlasmidUiAction::SendSelectionToPrimerDesign { name, desc, seq } => {
+            let doc_id = app.alloc_doc_id();
+            let doc = crate::model::sequence::SequenceDocument::new_dna(doc_id, name.clone(), desc, seq);
+            app.push_document(doc);
+            app.active_tab = WorkspaceTab::Primer;
+            app.set_status(format!("Loaded selected region '{name}' into Primer Design."), false);
         }
         PlasmidUiAction::SendToWhiteboard => {
             let pdoc = app.plasmid_map.doc.clone();

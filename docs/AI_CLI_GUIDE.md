@@ -8,7 +8,7 @@
 
 ## 1. Key Design Highlights
 
-1. **Deterministic Structured JSON Envelope**: Every command defaults to structured JSON (`ok`, `schema_version`, `command`, `data`, `error`), and also supports `--format compact` (single-line token-saving JSON) and `--format text` (human summary).
+1. **Deterministic Structured JSON Envelope**: Every command defaults to structured JSON (`ok`, `schema_version`, `command`, `data`, `error`), and also supports `--format compact` (single-line token-saving JSON), `--format text` (human summary), and **`--format md` / `--format markdown`** (interactive Markdown primer-feature map with ```` ```primerman-map ````, summary table, and collapsible `<details>` blocks) across `ko design`, `mut design`, `primer search`, `primer analyze`, and `genome extract`. Use **`--include-md`** to embed Markdown inside JSON output or **`--md-out <path.md>`** to write it directly to disk.
 2. **Self-Describing Tool Catalog**: Run `primerman-cli schema --format json|openai|mcp` to export JSON Schema, OpenAI Function Calling, or MCP definitions for all **45 tools**.
 3. **4 Invocation Modes**:
    - Standard flag mode: `primerman-cli primer tm --seq ATG...`
@@ -116,6 +116,9 @@ primerman-cli whiteboard audit --file assay_board.md --hairpin-dg-limit -3.0 --d
 
 # 3. Import approved primers into the database (supports isolated --db-file)
 primerman-cli db import-whiteboard --file assay_board.md --set Project_A
+
+# 4. Generate an interactive clickable Markdown primer-feature map for a KO gene
+primerman-cli ko design --gene FG2G33580 --format md --md-out FG2G33580_ko_primers.md
 ```
 
 ### 4.3 Streaming NDJSON Batch Pipeline (Zero Per-Call Startup Overhead)

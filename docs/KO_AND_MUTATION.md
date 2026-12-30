@@ -1,4 +1,4 @@
-# Knockout & Point Mutation Workspaces (`v0.4.5`)
+# Knockout & Point Mutation Workspaces (`v0.4.6`)
 
 This guide covers the **`Knockout (1F-8R)`** and **`Point Mutation`** Workspace Ribbon tabs. The core algorithms are pure-Rust ports and adaptations derived from [`HaidonKing/fg-knockout-primer-designer`](https://github.com/HaidonKing/fg-knockout-primer-designer) (via [`zardda/primer-designer`](https://github.com/zardda/primer-designer), MIT License). **No GPL C code (`libprimer3`) is included or linked.**
 
@@ -30,15 +30,18 @@ Opens directly on a draggable, zoomable 3-column connected node canvas with circ
 - **Resize Any Card**: Drag the **bottom-right diagonal grip** (width + height), **right edge** (width), or **bottom edge** (height) within `220×110` to `1100×1200`. Inner scroll areas resize dynamically. **Double-click the bottom-right grip** to restore a card's default size.
 - **Move, Pan & Zoom**: Drag card title bars to reposition; drag empty background to pan; use toolbar `− / + / 100%` to zoom (cards and port edges scale uniformly); click **Auto Layout** to reset all positions and sizes.
 
-### 1.3 Thermodynamic Engine, Schematic & Exports
+### 1.3 Thermodynamic Engine, Interactive MD Primer-Feature Map & Exports
 - Uses **`primerMAN` Main Engine** by default (Breslauer 1986 + live Preferences salt/$\text{Mg}^{2+}$/concentration/temperature + 3'-end penalty), with a live switcher to **`SantaLucia 1998` (Compat Mode)**.
-- Includes whole-genome 8-mer exact seed specificity scanning, lncRNA isoform confirmation modal, full-width zoomable **8-primer position schematic** (`resvg` PNG / SVG export), one-click export to **`Whiteboard (.md)`** (including 4 paired summary cards, full primer table, and fragment sizes), and **Excel (`.xlsx`) / CSV** export.
+- **Persistent Interactive Bridge Toolbar**: Always-visible top toolbar row in both `Knockout (1F-8R)` and `Point Mutation` exposes **`Generate Interactive MD Map`**, **`Send to Genome Browser`**, and **`Auto-Sync to Whiteboard MD after design`**.
+- **Live Interactive Bottom MD Primer-Feature Map**: On successful designs, the bottom visualization card replaces the static image with the interactive clickable MD map (`primerman-map` component shared with `Whiteboard (.md)`). Click any primer (`1F–8R`), homology arm, gene/exon, neighbor gene, or amplicon to expand its color-coded DNA sequence (purple 5' fusion tail, yellow primer-binding highlight) with one-click Copy Full / Copy Core / Copy RC, **2D Fold**, and **Send to Sequence Manager**. Switching any candidate or Primer Database slot immediately rebuilds the map with real genomic DNA. Failed designs continue to display the static diagnostic SVG/PNG schematic.
+- **One-Click MD Interfaces**: The bottom map header provides **`Send to Whiteboard MD`** (replace & switch to Whiteboard), **`Append to Whiteboard MD`** (append separated by `---`), and **`Export .md`** (save standalone `<gene>_ko_primers.md`), alongside `Save SVG`, `Save PNG`, `Import to Primer DB`, and `Excel (.xlsx) / CSV` export.
+- Includes whole-genome 8-mer exact seed specificity scanning, lncRNA isoform confirmation modal, and one-click export to **`Whiteboard (.md)`** card boards (4 paired summary cards, full primer table, and fragment sizes).
 
 ---
 
 ## 2. `Point Mutation`
 
-Designs overlap-extension PCR (OE-PCR) point mutation and direct amino acid substitution primers. In `v0.4.5`, the redundant point-mutation schematic diagram is removed, and the page is ordered cleanly from top to bottom across 3 sections:
+Designs overlap-extension PCR (OE-PCR) point mutation and direct amino acid substitution primers. The redundant point-mutation schematic diagram is omitted, and the page is ordered cleanly from top to bottom across 3 sections:
 
 ### 2.1 Top Section: Interactive Transcript DNA & Protein Viewer + Manual Primer Pulling
 - Enter a gene ID or transcript ID, import the active `Sequence Manager` sequence, or paste a custom CDS/FASTA directly (no genome required) to view paginated codon-aligned `5'→3'` DNA, optional `3'←5'` complement, and 1-letter / 3-letter protein sequences.

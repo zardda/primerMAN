@@ -871,6 +871,10 @@ impl eframe::App for PrimerManApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background_jobs(ctx);
         self.ko_state.process_events();
+        if let Some(md) = self.ko_state.pending_auto_md.take() {
+            self.whiteboard.open_interactive_md_doc(md, false);
+            self.set_status("已自动同步最新交互式引物图谱至白板 Markdown (.md)", false);
+        }
         self.browser_state.poll_events();
         self.handle_shortcuts(ctx);
 
