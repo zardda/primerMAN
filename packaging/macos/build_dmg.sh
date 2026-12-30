@@ -28,6 +28,9 @@ if [[ -n "${CLI_BIN_PATH}" && -f "${CLI_BIN_PATH}" ]]; then
     chmod +x "${APP_DIR}/Contents/MacOS/primerman-cli"
 fi
 cp "${SCRIPT_DIR}/Info.plist" "${APP_DIR}/Contents/Info.plist"
+if [[ -f "${REPO_ROOT}/assets/icon.icns" ]]; then
+    cp "${REPO_ROOT}/assets/icon.icns" "${APP_DIR}/Contents/Resources/primerMAN.icns"
+fi
 
 for doc in LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt README.md config.json.example; do
     if [[ -f "${REPO_ROOT}/${doc}" ]]; then

@@ -126,6 +126,13 @@ pre {
   letter-spacing: -0.04em;
 }
 
+.brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: block;
+}
+
 .brand-name {
   font-size: 17px;
 }

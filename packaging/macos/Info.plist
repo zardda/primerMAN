@@ -10,6 +10,8 @@
     <string>io.github.zardda.primerman</string>
     <key>CFBundleExecutable</key>
     <string>primerMAN</string>
+    <key>CFBundleIconFile</key>
+    <string>primerMAN.icns</string>
     <key>CFBundleVersion</key>
     <string>0.4.6</string>
     <key>CFBundleShortVersionString</key>
