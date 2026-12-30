@@ -460,8 +460,8 @@ fn draw_about(app: &mut PrimerManApp, ctx: &egui::Context) {
                     ui.add_space(4.0);
                     ui.label(tr(
                         zh,
-                        "Workflows: Primer Design & Search · Oligo Analysis & Zuker MFE 2D Folding · Split-Marker Knockout (1F–8R) & Point Mutation Card-Flow · Multi-Track Genome Browser · Sanger .ab1 Trace Alignment · Plasmid Map & Auto-Annotation · Molecular Cloning Workbench (Digest/Gel, Golden Gate, Gibson, Gateway) · Freeform Markdown Note & Whiteboard (.md) · primerman-cli (36 AI tools + MCP server).",
-                        "主要模块：引物设计与检索 · 寡核苷酸分析与 Zuker MFE 二维折叠 · 敲除/点突变卡片流程（1F–8R / Mut-F/Mut-R）· 多轨基因组浏览 · Sanger .ab1 测序峰图比对 · 质粒图谱与自动注释 · 分子克隆工作台（酶切电泳模拟、Golden Gate、Gibson、Gateway）· 自由 Markdown 笔记与引物白板 (.md) · primerman-cli（36 项 AI 工具 + MCP 服务）。",
+                        "Workflows: Primer Design & Search · Oligo Analysis & Zuker MFE 2D Folding · Split-Marker Knockout (1F–8R) & Point Mutation Card-Flow · Multi-Track Genome Browser · Sanger .ab1 Trace Alignment · Plasmid Map & Auto-Annotation · Molecular Cloning Workbench (Digest/Gel, Golden Gate, Gibson, Gateway) · Freeform Markdown Note & Whiteboard (.md) · primerman-cli (45 AI tools + MCP server).",
+                        "主要模块：引物设计与检索 · 寡核苷酸分析与 Zuker MFE 二维折叠 · 敲除/点突变卡片流程（1F–8R / Mut-F/Mut-R）· 多轨基因组浏览 · Sanger .ab1 测序峰图比对 · 质粒图谱与自动注释 · 分子克隆工作台（酶切电泳模拟、Golden Gate、Gibson、Gateway）· 自由 Markdown 笔记与引物白板 (.md) · primerman-cli（45 项 AI 工具 + MCP 服务）。",
                     ));
 
                     ui.separator();
@@ -502,6 +502,20 @@ fn draw_about(app: &mut PrimerManApp, ctx: &egui::Context) {
                                 "https://github.com/zardda/primerMAN",
                                 "https://github.com/zardda/primerMAN",
                             );
+                            ui.end_row();
+
+                            ui.label(tr(zh, "Citation:", "引用说明："));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(tr(
+                                    zh,
+                                    "If you use primerMAN in your research or publications, please cite",
+                                    "如您在科研或论文中使用了本软件，请引用本仓库：",
+                                ));
+                                ui.hyperlink_to(
+                                    "https://github.com/zardda/primerMAN",
+                                    "https://github.com/zardda/primerMAN",
+                                );
+                            });
                             ui.end_row();
 
                             ui.label(tr(zh, "Releases & Installers:", "版本发布与下载："));

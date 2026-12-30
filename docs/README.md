@@ -71,3 +71,11 @@ On macOS, `Ctrl` maps automatically to `Cmd`.
 | `Ctrl+E` | Switch to `Enzyme` | `Function` |
 | `Ctrl+M` | Switch to `Motif` | `Function` |
 | `Ctrl+W` | Switch to `Whiteboard (.md)` | `Function` |
+
+---
+
+## 5. Citation
+
+If you use **primerMAN** in your research, analysis, or publications, please cite the repository:
+
+> zardda. (2026). *primerMAN: Open-Source Rust + egui Molecular Biology Primer Design and Sequence Analysis Suite*. GitHub. <https://github.com/zardda/primerMAN>

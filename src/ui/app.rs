@@ -1379,6 +1379,22 @@ impl PrimerManApp {
                     };
                     ui.colored_label(col, &self.status_msg);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.hyperlink_to(
+                        egui::RichText::new(crate::ui::tr(
+                            zh,
+                            "Cite: github.com/zardda/primerMAN",
+                            "使用请引用: github.com/zardda/primerMAN",
+                        ))
+                        .small(),
+                        "https://github.com/zardda/primerMAN",
+                    )
+                    .on_hover_text(crate::ui::tr(
+                        zh,
+                        "If you use primerMAN in your research or publications, please cite https://github.com/zardda/primerMAN",
+                        "如您在科研或论文中使用了本软件，请引用本仓库：https://github.com/zardda/primerMAN",
+                    ));
+                });
             });
         });
     }

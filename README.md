@@ -52,6 +52,23 @@ User preferences and primer databases are stored in:
 
 The extended modules for the bidirectional Markdown whiteboard/freeform note and interactive primer-feature maps (`src/model/whiteboard.rs`, `src/model/md_note.rs`, `src/model/primer_map.rs`, `src/ui/whiteboard_ui.rs`), zero-dependency AI-agent CLI & MCP server (`src/cli/`, `src/bin/primerman_cli.rs`, `docs/AI_CLI_GUIDE.md`), plasmid map & auto-annotation (`src/model/plasmid.rs`, `src/bio/plasmid_io.rs`, `src/bio/auto_annotate.rs`, `src/ui/plasmid_ui.rs`), molecular cloning suite (`src/bio/cloning.rs`, `src/ui/cloning_ui.rs`), and resizable connected node workspaces for knockout & point mutation (`src/ui/ko_ui/`, `src/ko/engine.rs`, `src/ko/mut_primer.rs`) were co-designed and implemented in clean-room pure Rust with the assistance of **Google Gemini (Co-Scientist Workbench AI)** with zero additional third-party crate dependencies.
 
+## Citation
+
+If you use **primerMAN** in your research, analysis, or publications, please cite this repository:
+
+> zardda. (2026). *primerMAN: Open-Source Rust + egui Molecular Biology Primer Design and Sequence Analysis Suite*. GitHub. <https://github.com/zardda/primerMAN>
+
+```bibtex
+@software{primerman,
+  author  = {zardda},
+  title   = {primerMAN: Open-Source Rust + egui Molecular Biology Primer Design and Sequence Analysis Suite},
+  year    = {2026},
+  url     = {https://github.com/zardda/primerMAN}
+}
+```
+
+When using the bundled *Fusarium graminearum* PH-1 dataset (`data/`), please also cite **NWAFU FgBase `YL 1.0`** (Lu et al., 2022, <http://fgbase.wheatscab.com/>). For Split-Marker gene knockout primer designs, please additionally cite Goswami (2012) and [`HaidonKing/fg-knockout-primer-designer`](https://github.com/HaidonKing/fg-knockout-primer-designer).
+
 ## License, Third-Party Notices & Data Exclusions
 
 - **Software License**: `primerMAN` source code is licensed under the [MIT License](LICENSE) (`Copyright (c) 2026 zardda`).
