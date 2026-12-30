@@ -162,8 +162,15 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
             app.seq_graph_kind = GraphKind::GcPercent;
             app.show_seq_graph = true;
         }
+        if ui.button(tr(zh, "ΔG Graph", "ΔG 曲线")).clicked() {
+            app.seq_graph_kind = GraphKind::InternalStability;
+            app.show_seq_graph = true;
+        }
         if ui.button(tr(zh, "Optical Activity", "光活性")).clicked() {
             app.show_optical_activity = true;
+        }
+        if ui.button(tr(zh, "Hyb Time", "杂交时间")).clicked() {
+            app.show_hyb_time = true;
         }
     });
 

@@ -11,7 +11,7 @@ Feature guides are organized to follow the **Top Menu Bar** and **Workspace Ribb
 | Guide | Covered Menus / Tabs |
 | :--- | :--- |
 | **[docs/README.md](docs/README.md)** | Documentation index, menu bar overview, workspace tab map, and keyboard shortcuts |
-| **[docs/MENU_BAR.md](docs/MENU_BAR.md)** | **Top Menu Bar**: `File` · `View` · `Function` · `Translate` · `Report` · `Graph` · `Window` · `Help` · Language & Theme toggles |
+| **[docs/MENU_BAR.md](docs/MENU_BAR.md)** | **Top Menu Bar**: `File` · `Window` · `Databases` · `Help` · Language & Theme toggles |
 | **[docs/PRIMER_AND_SEQUENCE.md](docs/PRIMER_AND_SEQUENCE.md)** | `Sequence Manager` · `Primer Design` · `Primer` · `Multiplex` · `Database` |
 | **[docs/KO_AND_MUTATION.md](docs/KO_AND_MUTATION.md)** | `Knockout (1F-8R)` · `Point Mutation` |
 | **[docs/GENOME_AND_ANALYSIS.md](docs/GENOME_AND_ANALYSIS.md)** | `Genome Browser` · `Trace Align` · `Enzyme` · `Motif` · `Align` |

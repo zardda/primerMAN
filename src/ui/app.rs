@@ -259,6 +259,7 @@ pub struct PrimerManApp {
     pub import_wizard: Option<ImportWizardState>,
     pub paste_modal: Option<PasteModalState>,
     pub show_about: bool,
+    pub show_related_databases: bool,
 
     // Toast / status notification
     pub status_msg: String,
@@ -411,6 +412,7 @@ impl PrimerManApp {
             import_wizard: None,
             paste_modal: None,
             show_about: false,
+            show_related_databases: false,
             status_msg: String::new(),
             status_is_error: false,
         };
@@ -1033,149 +1035,6 @@ impl PrimerManApp {
                     }
                 });
 
-                ui.menu_button(crate::ui::tr(zh, "View", "视图"), |ui| {
-                    ui.checkbox(&mut self.show_header, crate::ui::tr(zh, "Show Header (Ctrl+H)", "显示头部信息 (Ctrl+H)"));
-                    ui.separator();
-                    ui.radio_value(&mut self.strand_view, StrandView::Sense, crate::ui::tr(zh, "Sense Strand", "正义链 (5'→3')"));
-                    ui.radio_value(&mut self.strand_view, StrandView::AntiSense, crate::ui::tr(zh, "Anti-sense Strand", "反义链"));
-                    ui.radio_value(&mut self.strand_view, StrandView::DsDna, "dsDNA");
-                    ui.separator();
-                    ui.radio_value(&mut self.base_grouping, 3, crate::ui::tr(zh, "Group by 3 (Ctrl+3)", "3 碱基分组 (Ctrl+3)"));
-                    ui.radio_value(&mut self.base_grouping, 10, crate::ui::tr(zh, "Group by 10 (Ctrl+0)", "10 碱基分组 (Ctrl+0)"));
-                });
-
-                ui.menu_button(crate::ui::tr(zh, "Function", "功能"), |ui| {
-                    if ui.button("Sequence Manager (Ctrl+G)").clicked() {
-                        self.active_tab = WorkspaceTab::SequenceManager;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Primer Design (Ctrl+P)", "引物设计 (Ctrl+P)")).clicked() {
-                        self.active_tab = WorkspaceTab::Primer;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Primer", "引物")).clicked() {
-                        self.active_tab = WorkspaceTab::OligoTools;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Search Primers...", "自动/手动搜索引物...")).clicked() {
-                        self.active_tab = WorkspaceTab::Primer;
-                        self.show_search_criteria = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Edit Primer / Mutagenesis...", "编辑引物/定点突变...")).clicked() {
-                        crate::ui::primer_edit::open_for_current(self, self.direct_select_strand);
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Multiplex / Nested Primers", "多重/巢式引物")).clicked() {
-                        self.sync_multiplex_from_search();
-                        self.active_tab = WorkspaceTab::Multiplex;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Primer Database", "引物数据库")).clicked() {
-                        self.active_tab = WorkspaceTab::Database;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Plasmid Map (Circular / Linear)", "质粒图谱 (环状/线性)")).clicked() {
-                        self.active_tab = WorkspaceTab::PlasmidMap;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Molecular Cloning (GG/Gibson/Gateway/Gel)", "分子克隆 (Golden Gate/Gibson/Gateway/电泳)")).clicked() {
-                        self.active_tab = WorkspaceTab::Cloning;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Markdown Whiteboard (Ctrl+W)", "Markdown 白板 (Ctrl+W)")).clicked() {
-                        self.active_tab = WorkspaceTab::Whiteboard;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button(crate::ui::tr(zh, "Restriction Enzymes (Ctrl+E)", "限制性内切酶 (Ctrl+E)")).clicked() {
-                        self.active_tab = WorkspaceTab::Enzyme;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Motifs (Ctrl+M)", "模体分析 (Ctrl+M)")).clicked() {
-                        self.active_tab = WorkspaceTab::Motif;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Align Cross Species", "跨物种多序列比对")).clicked() {
-                        self.active_tab = WorkspaceTab::Align;
-                        ui.close_menu();
-                    }
-                });
-
-                ui.menu_button(crate::ui::tr(zh, "Translate", "翻译"), |ui| {
-                    if ui.button(crate::ui::tr(zh, "To Protein...", "翻译为蛋白...")).clicked() {
-                        self.translate_to_protein = true;
-                        self.show_translate_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "To DNA (Back-translate)...", "反向翻译为 DNA...")).clicked() {
-                        self.translate_to_protein = false;
-                        self.show_translate_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Edit Codon Table...", "编辑密码子表...")).clicked() {
-                        self.show_codon_editor = true;
-                        self.codon_editor_name_buf = self
-                            .codon_tables
-                            .get(self.codon_editor_table_idx)
-                            .map(|t| t.name.clone())
-                            .unwrap_or_default();
-                        ui.close_menu();
-                    }
-                });
-
-                ui.menu_button(crate::ui::tr(zh, "Report", "报告"), |ui| {
-                    if ui.button(crate::ui::tr(zh, "Optical Activity & MW", "光活性与分子量")).clicked() {
-                        self.show_optical_activity = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Hybridization Time", "杂交时间计算")).clicked() {
-                        self.show_hyb_time = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Internal Stability (Primer)", "引物内部稳定性")).clicked() {
-                        self.show_primer_stability = true;
-                        ui.close_menu();
-                    }
-                    if let Some(pair) = self.current_pair.clone() {
-                        ui.separator();
-                        if ui.button(crate::ui::tr(zh, "Sense Hairpin Report", "正义引物发夹报告")).clicked() {
-                            self.open_structure_report("Sense Hairpins", pair.sense.hairpins);
-                            ui.close_menu();
-                        }
-                        if ui.button(crate::ui::tr(zh, "Sense Dimer Report", "正义引物二聚体报告")).clicked() {
-                            self.open_structure_report("Sense Dimers", pair.sense.dimers);
-                            ui.close_menu();
-                        }
-                        if ui.button(crate::ui::tr(zh, "Cross Dimer Report", "交叉二聚体报告")).clicked() {
-                            self.open_structure_report("Cross Dimers", pair.cross_dimers);
-                            ui.close_menu();
-                        }
-                        if ui.button(crate::ui::tr(zh, "Sense False Priming", "正义错误引发报告")).clicked() {
-                            self.open_structure_report("Sense False Priming", pair.sense.false_primings);
-                            ui.close_menu();
-                        }
-                    }
-                });
-
-                ui.menu_button(crate::ui::tr(zh, "Graph", "曲线图"), |ui| {
-                    if ui.button(crate::ui::tr(zh, "Melting Temp (Tm)", "解链温度曲线 (Tm)")).clicked() {
-                        self.seq_graph_kind = GraphKind::MeltingTemp;
-                        self.show_seq_graph = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("GC%").clicked() {
-                        self.seq_graph_kind = GraphKind::GcPercent;
-                        self.show_seq_graph = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(crate::ui::tr(zh, "Internal Stability (5-mer ΔG)", "内部稳定性 (5-mer ΔG)")).clicked() {
-                        self.seq_graph_kind = GraphKind::InternalStability;
-                        self.show_seq_graph = true;
-                        ui.close_menu();
-                    }
-                });
-
                 ui.menu_button(crate::ui::tr(zh, "Window", "窗口"), |ui| {
                     let count = self.docs.len();
                     for i in 0..count {
@@ -1195,7 +1054,148 @@ impl PrimerManApp {
                     }
                 });
 
+                ui.menu_button(crate::ui::tr(zh, "Databases", "相关数据库"), |ui| {
+                    if ui
+                        .button(crate::ui::tr(
+                            zh,
+                            "📋 Related Databases Overview...",
+                            "📋 相关数据库总览...",
+                        ))
+                        .clicked()
+                    {
+                        self.show_related_databases = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(crate::ui::tr(zh, "Built-in Local Databases", "内置本地数据库"))
+                            .small()
+                            .strong(),
+                    );
+                    if ui
+                        .button(crate::ui::tr(
+                            zh,
+                            "NWAFU FgBase YL 1.0 (F. graminearum PH-1)",
+                            "NWAFU FgBase YL 1.0 (禾谷镰孢 PH-1)",
+                        ))
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::new_tab("http://fgbase.wheatscab.com/"));
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(crate::ui::tr(zh, "Primer Database", "引物数据库"))
+                        .clicked()
+                    {
+                        self.active_tab = WorkspaceTab::Database;
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(crate::ui::tr(zh, "Oligo Database (.ODB)", "寡核苷酸分析库 (.ODB)"))
+                        .clicked()
+                    {
+                        self.active_tab = WorkspaceTab::OligoTools;
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(format!(
+                            "{} ({})",
+                            crate::ui::tr(zh, "Restriction Enzymes", "限制性内切酶库"),
+                            self.enzymes.len()
+                        ))
+                        .clicked()
+                    {
+                        self.active_tab = WorkspaceTab::Enzyme;
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(format!(
+                            "{} ({})",
+                            crate::ui::tr(zh, "Biological Motifs", "生物模体库"),
+                            self.motifs.len()
+                        ))
+                        .clicked()
+                    {
+                        self.active_tab = WorkspaceTab::Motif;
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(format!(
+                            "{} ({})",
+                            crate::ui::tr(zh, "NCBI Genetic Codes", "NCBI 密码子表"),
+                            self.codon_tables.len()
+                        ))
+                        .clicked()
+                    {
+                        self.show_codon_editor = true;
+                        self.codon_editor_name_buf = self
+                            .codon_tables
+                            .get(self.codon_editor_table_idx)
+                            .map(|t| t.name.clone())
+                            .unwrap_or_default();
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(crate::ui::tr(
+                            zh,
+                            "Plasmid Standard Features (39)",
+                            "质粒标准特征库 (39)",
+                        ))
+                        .clicked()
+                    {
+                        self.active_tab = WorkspaceTab::PlasmidMap;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(crate::ui::tr(zh, "Online Biological Databases", "常用在线生物数据库"))
+                            .small()
+                            .strong(),
+                    );
+                    for (label, url) in [
+                        (
+                            "FgBase — Wheat Scab / F. graminearum",
+                            "http://fgbase.wheatscab.com/",
+                        ),
+                        (
+                            "NCBI Nucleotide / GenBank / RefSeq",
+                            "https://www.ncbi.nlm.nih.gov/nuccore/",
+                        ),
+                        (
+                            "NCBI Primer-BLAST",
+                            "https://www.ncbi.nlm.nih.gov/tools/primer-blast/",
+                        ),
+                        (
+                            "NCBI BLASTn",
+                            "https://blast.ncbi.nlm.nih.gov/Blast.cgi?PROGRAM=blastn",
+                        ),
+                        ("FungiDB (VEuPathDB)", "https://fungidb.org/"),
+                        ("Ensembl Fungi", "https://fungi.ensembl.org/"),
+                        (
+                            "Addgene Vector Database",
+                            "https://www.addgene.org/vector-database/",
+                        ),
+                        ("UniProtKB", "https://www.uniprot.org/"),
+                        (
+                            "REBASE (Restriction Enzymes)",
+                            "http://rebase.neb.com/rebase/rebase.html",
+                        ),
+                        ("PROSITE (Motifs & Domains)", "https://prosite.expasy.org/"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            ui.close_menu();
+                        }
+                    }
+                });
+
                 ui.menu_button(crate::ui::tr(zh, "Help", "帮助"), |ui| {
+                    if ui.button(crate::ui::tr(zh, "Related Databases...", "相关数据库...")).clicked() {
+                        self.show_related_databases = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button(crate::ui::tr(zh, "Degenerate Codes (IUPAC)", "简并碱基表 (IUPAC)")).clicked() {
                         self.show_degenerate_bases = true;
                         ui.close_menu();

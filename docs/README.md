@@ -1,6 +1,6 @@
 # primerMAN Documentation Hub (Organized by Menu Bar)
 
-This documentation directory is organized following the `primerMAN v0.4.6` **Top Menu Bar (8 menus)** and **Workspace Ribbon (15 tabs)**, along with the `primerman-cli` / MCP automation guide and thermodynamic / dataset references.
+This documentation directory is organized following the `primerMAN v0.4.6` **Top Menu Bar (4 menus)** and **Workspace Ribbon (15 tabs)**, along with the `primerman-cli` / MCP automation guide and thermodynamic / dataset references.
 
 [← Back to README](../README.md)
 
@@ -11,14 +11,12 @@ This documentation directory is organized following the `primerMAN v0.4.6` **Top
 | Menu | Summary | Guide |
 | :--- | :--- | :--- |
 | **`File`** | Create/open/save sequences, plasmid maps (`.gb`/`.dna`), Markdown whiteboards (`.md`), Preferences, Degenerate Bases, Recent Files | [MENU_BAR.md §1](MENU_BAR.md#1-file) |
-| **`View`** | Toggle header, Sense / Anti-sense / dsDNA strand display, 3-base / 10-base grouping | [MENU_BAR.md §2](MENU_BAR.md#2-view) |
-| **`Function`** | Quick navigation to sequence, primer design, oligo tools, multiplex, database, plasmid map, cloning, whiteboard, enzyme, motif, and alignment | [MENU_BAR.md §3](MENU_BAR.md#3-function) |
-| **`Translate`** | DNA-to-protein translation, back-translation, and interactive editor for 8 NCBI genetic code tables | [MENU_BAR.md §4](MENU_BAR.md#4-translate) |
-| **`Report`** | Optical Activity & MW, Hybridization Time, primer internal stability, and secondary structure reports | [MENU_BAR.md §5](MENU_BAR.md#5-report) |
-| **`Graph`** | Interactive full-sequence Melting Temp ($T_m$), GC%, and 5-mer $\Delta G$ stability plots | [MENU_BAR.md §6](MENU_BAR.md#6-graph) |
-| **`Window`** | Quick switcher across all open documents | [MENU_BAR.md §7](MENU_BAR.md#7-window) |
-| **`Help`** | IUPAC degenerate codes, standard amino acid symbols, GitHub repository, Releases, Issues, built-in PH-1 genome source, and About dialog | [MENU_BAR.md §8](MENU_BAR.md#8-help) |
-| **Top-Right Toggles** | UI language toggle (`EN` / Chinese) and Dark / Light theme switch | [MENU_BAR.md §9](MENU_BAR.md#9-language-and-theme-toggles) |
+| **`Window`** | Quick switcher across all open documents | [MENU_BAR.md §2](MENU_BAR.md#2-window) |
+| **`Databases`** | Related Databases hub: built-in local databases (FgBase YL 1.0, Primer DB, `.ODB`, Enzymes, Motifs, Codon Tables, Plasmid Features) & online resources (NCBI, Primer-BLAST, BLASTn, FungiDB, Ensembl Fungi, Addgene, UniProtKB, REBASE, PROSITE) | [MENU_BAR.md §3](MENU_BAR.md#3-databases-related-databases) |
+| **`Help`** | Related Databases, IUPAC degenerate codes, standard amino acid symbols, GitHub repository, Releases, Issues, built-in PH-1 genome source, and About dialog | [MENU_BAR.md §4](MENU_BAR.md#4-help) |
+| **Top-Right Toggles** | UI language toggle (`EN` / Chinese) and Dark / Light theme switch | [MENU_BAR.md §5](MENU_BAR.md#5-language-and-theme-toggles) |
+
+> **Note**: Display (`View`), translation (`Translate`), report (`Report`), and plot (`Graph`) controls are integrated directly inside the `Sequence Manager` and `Primer Design` workspace toolbars, and all keyboard shortcuts remain active. See [MENU_BAR.md §6](MENU_BAR.md#6-workspace-toolbar-controls--global-shortcuts).
 
 ---
 

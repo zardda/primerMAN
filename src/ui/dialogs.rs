@@ -16,6 +16,7 @@ pub fn draw_all(app: &mut PrimerManApp, ctx: &egui::Context) {
     draw_codon_editor(app, ctx);
     draw_import_wizard(app, ctx);
     draw_paste_modal(app, ctx);
+    draw_related_databases(app, ctx);
     draw_about(app, ctx);
 }
 
@@ -607,4 +608,253 @@ fn draw_about(app: &mut PrimerManApp, ctx: &egui::Context) {
                 });
         });
     app.show_about = open;
+}
+
+fn draw_related_databases(app: &mut PrimerManApp, ctx: &egui::Context) {
+    if !app.show_related_databases {
+        return;
+    }
+    let zh = app.is_zh();
+    let mut open = app.show_related_databases;
+    let enzyme_count = app.enzymes.len();
+    let motif_count = app.motifs.len();
+    let codon_count = app.codon_tables.len();
+    let db_sets = app.db_store.sets.len();
+    let db_primers = app
+        .db_store
+        .sets
+        .iter()
+        .map(|s| s.primers.len())
+        .sum::<usize>();
+    let odb_count = app.oligo_tools.oligo_db.records.len();
+
+    let mut jump_tab: Option<crate::ui::app::WorkspaceTab> = None;
+    let mut open_codon_editor = false;
+
+    egui::Window::new(tr(zh, "Related Databases", "相关数据库"))
+        .open(&mut open)
+        .default_size([720.0, 520.0])
+        .resizable(true)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("related_databases_scroll")
+                .max_height(500.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(tr(
+                            zh,
+                            "Built-in & Bundled Local Databases",
+                            "内置与随附本地数据库",
+                        ))
+                        .strong()
+                        .size(14.0),
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("local_dbs_grid")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(tr(zh, "Database", "数据库")).strong());
+                            ui.label(egui::RichText::new(tr(zh, "Details / Attribution", "说明与来源")).strong());
+                            ui.label(egui::RichText::new(tr(zh, "Action", "快捷入口")).strong());
+                            ui.end_row();
+
+                            ui.label("NWAFU FgBase YL 1.0");
+                            ui.label(tr(
+                                zh,
+                                "Fusarium graminearum PH-1 (6 contigs, 17,189 genes; Lu et al., 2022 — NOT MIT; see data/README.md)",
+                                "禾谷镰孢 PH-1（6 条染色体，17,189 基因；Lu et al., 2022 — 不适用 MIT，详见 data/README.md）",
+                            ));
+                            ui.hyperlink_to("fgbase.wheatscab.com", "http://fgbase.wheatscab.com/");
+                            ui.end_row();
+
+                            ui.label(tr(zh, "Primer Database", "引物数据库"));
+                            ui.label(format!(
+                                "{} {} / {} {}",
+                                db_sets,
+                                tr(zh, "sets", "个分组"),
+                                db_primers,
+                                tr(zh, "primers (local JSON)", "条引物（本地 JSON）")
+                            ));
+                            if ui.small_button(tr(zh, "Open", "打开")).clicked() {
+                                jump_tab = Some(crate::ui::app::WorkspaceTab::Database);
+                            }
+                            ui.end_row();
+
+                            ui.label(tr(zh, "Oligo Database (.ODB)", "寡核苷酸分析库 (.ODB)"));
+                            ui.label(format!(
+                                "{} {}",
+                                odb_count,
+                                tr(zh, "records (dBASE III / text)", "条记录（dBASE III / 文本）")
+                            ));
+                            if ui.small_button(tr(zh, "Open", "打开")).clicked() {
+                                jump_tab = Some(crate::ui::app::WorkspaceTab::OligoTools);
+                            }
+                            ui.end_row();
+
+                            ui.label(tr(zh, "Restriction Enzymes", "限制性内切酶库"));
+                            ui.label(format!(
+                                "{} {} (assets/enzymes.json)",
+                                enzyme_count,
+                                tr(zh, "Type II enzymes", "种 II 型内切酶")
+                            ));
+                            if ui.small_button(tr(zh, "Open", "打开")).clicked() {
+                                jump_tab = Some(crate::ui::app::WorkspaceTab::Enzyme);
+                            }
+                            ui.end_row();
+
+                            ui.label(tr(zh, "Biological Motifs", "生物模体库"));
+                            ui.label(format!(
+                                "{} {} (assets/motifs.json)",
+                                motif_count,
+                                tr(zh, "textbook motifs", "个经典模体")
+                            ));
+                            if ui.small_button(tr(zh, "Open", "打开")).clicked() {
+                                jump_tab = Some(crate::ui::app::WorkspaceTab::Motif);
+                            }
+                            ui.end_row();
+
+                            ui.label(tr(zh, "NCBI Genetic Codes", "NCBI 遗传密码表"));
+                            ui.label(format!(
+                                "{} {} (assets/codons.json)",
+                                codon_count,
+                                tr(zh, "standard tables", "套公开标准表")
+                            ));
+                            if ui.small_button(tr(zh, "Edit", "编辑")).clicked() {
+                                open_codon_editor = true;
+                            }
+                            ui.end_row();
+
+                            ui.label(tr(zh, "Plasmid Standard Features", "质粒标准特征库"));
+                            ui.label(tr(
+                                zh,
+                                "39 canonical promoters, origins, markers, reporters & terminators",
+                                "39 个常用启动子、复制子、抗性基因、报告基因与终止子",
+                            ));
+                            if ui.small_button(tr(zh, "Open", "打开")).clicked() {
+                                jump_tab = Some(crate::ui::app::WorkspaceTab::PlasmidMap);
+                            }
+                            ui.end_row();
+                        });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    ui.label(
+                        egui::RichText::new(tr(
+                            zh,
+                            "External Online Biological Databases & Tools",
+                            "常用在线生物数据库与检索工具",
+                        ))
+                        .strong()
+                        .size(14.0),
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new("online_dbs_grid")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(tr(zh, "Resource", "资源名称")).strong());
+                            ui.label(egui::RichText::new(tr(zh, "Purpose", "用途说明")).strong());
+                            ui.label(egui::RichText::new(tr(zh, "Link", "访问链接")).strong());
+                            ui.end_row();
+
+                            for (name, desc_en, desc_zh, link_label, url) in [
+                                (
+                                    "FgBase (NWAFU)",
+                                    "Fusarium graminearum genome & gene annotations (YL 1.0)",
+                                    "禾谷镰孢基因组与注释数据库（YL 1.0）",
+                                    "fgbase.wheatscab.com",
+                                    "http://fgbase.wheatscab.com/",
+                                ),
+                                (
+                                    "NCBI Nucleotide",
+                                    "GenBank, RefSeq, and genomic DNA sequences",
+                                    "GenBank、RefSeq 与基因组 DNA 序列",
+                                    "ncbi.nlm.nih.gov/nuccore",
+                                    "https://www.ncbi.nlm.nih.gov/nuccore/",
+                                ),
+                                (
+                                    "NCBI Primer-BLAST",
+                                    "Whole-genome primer specificity verification",
+                                    "引物全基因组特异性比对验证",
+                                    "Primer-BLAST",
+                                    "https://www.ncbi.nlm.nih.gov/tools/primer-blast/",
+                                ),
+                                (
+                                    "NCBI BLASTn",
+                                    "Nucleotide sequence homology search",
+                                    "核苷酸序列同源性比对检索",
+                                    "BLASTn",
+                                    "https://blast.ncbi.nlm.nih.gov/Blast.cgi?PROGRAM=blastn",
+                                ),
+                                (
+                                    "FungiDB (VEuPathDB)",
+                                    "Functional genomics & annotations for fungi/oomycetes",
+                                    "真菌与卵菌功能基因组数据库",
+                                    "fungidb.org",
+                                    "https://fungidb.org/",
+                                ),
+                                (
+                                    "Ensembl Fungi",
+                                    "Comparative fungal genomes & GTF/FASTA downloads",
+                                    "真菌比较基因组与 GTF/FASTA 下载",
+                                    "fungi.ensembl.org",
+                                    "https://fungi.ensembl.org/",
+                                ),
+                                (
+                                    "Addgene Vector DB",
+                                    "Plasmid maps, sequences & cloning backbones",
+                                    "质粒图谱、序列与克隆载体库",
+                                    "addgene.org",
+                                    "https://www.addgene.org/vector-database/",
+                                ),
+                                (
+                                    "UniProtKB",
+                                    "Curated protein sequences & functional annotations",
+                                    "蛋白序列与功能注释数据库",
+                                    "uniprot.org",
+                                    "https://www.uniprot.org/",
+                                ),
+                                (
+                                    "REBASE",
+                                    "Official Type II restriction enzyme database",
+                                    "官方限制性内切酶识别位点库",
+                                    "rebase.neb.com",
+                                    "http://rebase.neb.com/rebase/rebase.html",
+                                ),
+                                (
+                                    "PROSITE",
+                                    "Protein domains, families & functional motifs",
+                                    "蛋白结构域与功能基序数据库",
+                                    "prosite.expasy.org",
+                                    "https://prosite.expasy.org/",
+                                ),
+                            ] {
+                                ui.label(egui::RichText::new(name).strong());
+                                ui.label(tr(zh, desc_en, desc_zh));
+                                ui.hyperlink_to(link_label, url);
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+
+    if let Some(tab) = jump_tab {
+        app.active_tab = tab;
+        open = false;
+    }
+    if open_codon_editor {
+        app.show_codon_editor = true;
+        app.codon_editor_name_buf = app
+            .codon_tables
+            .get(app.codon_editor_table_idx)
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        open = false;
+    }
+    app.show_related_databases = open;
 }

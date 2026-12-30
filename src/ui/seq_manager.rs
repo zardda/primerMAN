@@ -1,6 +1,6 @@
 use crate::model::iupac::{complement_seq, seq_number_at};
 use crate::model::sequence::{ActiveSeqKind, SeqType, StrandView};
-use crate::ui::app::{PasteModalState, PasteMode, PrimerManApp};
+use crate::ui::app::{GraphKind, PasteModalState, PasteMode, PrimerManApp};
 use crate::ui::{base_color, tr};
 use eframe::egui;
 
@@ -89,6 +89,60 @@ pub fn draw(app: &mut PrimerManApp, ui: &mut egui::Ui) {
             app.translate_to_protein = false;
             app.show_translate_dialog = true;
         }
+        if ui.button(tr(zh, "Codon Table", "密码子表")).clicked() {
+            app.show_codon_editor = true;
+            app.codon_editor_name_buf = app
+                .codon_tables
+                .get(app.codon_editor_table_idx)
+                .map(|t| t.name.clone())
+                .unwrap_or_default();
+        }
+        ui.menu_button(tr(zh, "📈 Graphs ▾", "📈 曲线图 ▾"), |ui| {
+            if ui
+                .button(tr(zh, "Melting Temp (Tm)", "解链温度曲线 (Tm)"))
+                .clicked()
+            {
+                app.seq_graph_kind = GraphKind::MeltingTemp;
+                app.show_seq_graph = true;
+                ui.close_menu();
+            }
+            if ui.button("GC%").clicked() {
+                app.seq_graph_kind = GraphKind::GcPercent;
+                app.show_seq_graph = true;
+                ui.close_menu();
+            }
+            if ui
+                .button(tr(zh, "Internal Stability (5-mer ΔG)", "内部稳定性 (5-mer ΔG)"))
+                .clicked()
+            {
+                app.seq_graph_kind = GraphKind::InternalStability;
+                app.show_seq_graph = true;
+                ui.close_menu();
+            }
+        });
+        ui.menu_button(tr(zh, "📊 Reports ▾", "📊 报告 ▾"), |ui| {
+            if ui
+                .button(tr(zh, "Optical Activity & MW", "光活性与分子量"))
+                .clicked()
+            {
+                app.show_optical_activity = true;
+                ui.close_menu();
+            }
+            if ui
+                .button(tr(zh, "Hybridization Time", "杂交时间计算"))
+                .clicked()
+            {
+                app.show_hyb_time = true;
+                ui.close_menu();
+            }
+            if ui
+                .button(tr(zh, "Internal Stability (Primer)", "引物内部稳定性"))
+                .clicked()
+            {
+                app.show_primer_stability = true;
+                ui.close_menu();
+            }
+        });
         if ui.button(tr(zh, "Paste Special", "选择性粘贴")).clicked() {
             let clip = ui.input(|_| String::new());
             app.paste_modal = Some(PasteModalState {
